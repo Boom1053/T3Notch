@@ -16,6 +16,7 @@ pub struct ConnectSession {
     environments: Vec<Environment>,
     account: Option<Credential>,
     client: Client,
+    relay_token: Option<String>,
 }
 
 fn validate_template_token(token: &str) -> Result<(), String> {
@@ -66,6 +67,7 @@ impl ConnectSession {
             environments,
             account: None,
             client: client.clone(),
+            relay_token: None,
         })
     }
     pub async fn begin_oauth(client: &Client, mut account: Credential) -> Result<Self, String> {
@@ -80,6 +82,7 @@ impl ConnectSession {
             environments,
             account: Some(account),
             client: client.clone(),
+            relay_token: None,
         })
     }
     async fn ensure(&mut self) -> Result<(), String> {
@@ -103,7 +106,28 @@ impl ConnectSession {
     }
 
     pub fn public_status(&self) -> Value {
-        json!({"configured":true,"active":true,"account":self.account.is_some(),"environments":self.environments})
+        let relay_authorized = self.account.is_none()
+            || self
+                .relay_token
+                .as_ref()
+                .is_some_and(|t| validate_template_token(t).is_ok());
+        json!({"configured":true,"active":true,"account":self.account.is_some(),"relayAuthorized":relay_authorized,"environments":self.environments})
+    }
+    pub async fn authorize_relay(&mut self, token: String) -> Result<(), String> {
+        validate_template_token(&token)?;
+        let authorized = self.relay.list(&token).await?;
+        if self.account.is_some()
+            && authorized.iter().any(|e| {
+                !self
+                    .environments
+                    .iter()
+                    .any(|a| a.environment_id == e.environment_id)
+            })
+        {
+            return Err("Relay authorization belongs to a different machine inventory".into());
+        }
+        self.relay_token = Some(token);
+        Ok(())
     }
 
     pub async fn connect(&mut self, id: &str) -> Result<Remote, String> {
@@ -111,9 +135,18 @@ impl ConnectSession {
             return Err("Environment is not in the authorized machine list".into());
         }
         self.ensure().await?;
-        self.relay
-            .connect(&self.template_token, id, "T3Notch Windows")
-            .await
+        let token = if let Some(token) = self
+            .relay_token
+            .as_ref()
+            .filter(|t| validate_template_token(t).is_ok())
+        {
+            token
+        } else if self.account.is_some() {
+            return Err("T3 Connect account is signed in, but the relay requires an authorized t3-relay session JWT for machine connections. Use Advanced relay authorization or direct pairing.".into());
+        } else {
+            &self.template_token
+        };
+        self.relay.connect(token, id, "T3Notch Windows").await
     }
 }
 

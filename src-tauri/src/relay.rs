@@ -151,7 +151,7 @@ impl Relay {
             ("subject_token", clerk_jwt),
             ("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
             ("requested_token_type", ACCESS_TYPE),
-            ("resource", self.base.as_str()),
+            ("resource", self.base.as_str().trim_end_matches('/')),
             ("scope", SCOPES),
             ("client_id", "t3-web"),
         ];
@@ -161,7 +161,8 @@ impl Relay {
                 .header("DPoP", proof(&self.key, "POST", &url, None))
                 .form(&fields),
         )
-        .await?;
+        .await
+        .map_err(|e| format!("Relay token exchange: {e}"))?;
         let t: Token = serde_json::from_value(data).map_err(|_| "Invalid relay token")?;
         if !valid_token(&t) {
             return Err("Unexpected relay token permissions or type".into());
@@ -218,7 +219,10 @@ impl Relay {
     }
 
     pub async fn connect(&self, clerk_jwt: &str, id: &str, device: &str) -> Result<Remote, String> {
-        let status = self.with_refresh(clerk_jwt, id, "status", None).await?;
+        let status = self
+            .with_refresh(clerk_jwt, id, "status", None)
+            .await
+            .map_err(|e| format!("Relay status: {e}"))?;
         if status["environmentId"] != id {
             return Err("Relay environment identity mismatch".into());
         }
@@ -232,7 +236,8 @@ impl Relay {
                 "connect",
                 Some(json!({"deviceId":device,"clientProofKeyThumbprint":thumbprint(&self.key)})),
             )
-            .await?;
+            .await
+            .map_err(|e| format!("Relay connect: {e}"))?;
         if data["environmentId"] != id {
             return Err("Relay environment identity mismatch".into());
         }

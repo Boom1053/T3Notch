@@ -107,6 +107,69 @@ pub fn validate_command(command: &Value, projection: &Value) -> Result<(), Strin
             if command.get("answers").is_some() && pending["kind"] != "user_input" {
                 return Err("Request is not a user question".into());
             }
+            if let Some(item) = projection["turnItems"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|i| i["requestId"] == id)
+            {
+                if let Some(decision) = command["decision"].as_str() {
+                    if let Some(options) = item["options"].as_array().filter(|v| !v.is_empty()) {
+                        if !options.iter().any(|o| o["decision"] == decision) {
+                            return Err("Approval option is no longer available".into());
+                        }
+                    }
+                }
+                if let (Some(answers), Some(questions)) =
+                    (command["answers"].as_object(), item["questions"].as_array())
+                {
+                    if answers
+                        .keys()
+                        .any(|key| !questions.iter().any(|q| q["id"] == key.as_str()))
+                    {
+                        return Err("Answer does not match current questions".into());
+                    }
+                    for q in questions {
+                        let id = q["id"].as_str().ok_or("Invalid question identity")?;
+                        let required = q["required"].as_bool().unwrap_or(true);
+                        let answer = answers.get(id);
+                        let values = match answer {
+                            None => Vec::new(),
+                            Some(Value::String(v)) if q["multiSelect"] != true => vec![v.as_str()],
+                            Some(Value::Array(v)) if q["multiSelect"] == true => v
+                                .iter()
+                                .map(|s| s.as_str().ok_or("Invalid selection"))
+                                .collect::<Result<Vec<_>, _>>()?,
+                            _ => return Err("Invalid answer type".into()),
+                        };
+                        let mut unique = std::collections::BTreeSet::new();
+                        let nonempty = values.iter().filter(|v| !v.trim().is_empty()).count();
+                        if (required && nonempty == 0)
+                            || (q["multiSelect"] == true
+                                && nonempty > 0
+                                && nonempty < (q["minSelections"].as_u64().unwrap_or(1) as usize))
+                        {
+                            return Err("Question requires more selections".into());
+                        }
+                        if q["allowCustomAnswer"] != true {
+                            if let Some(options) = q["options"].as_array().filter(|v| !v.is_empty())
+                            {
+                                if values.iter().filter(|v| !v.trim().is_empty()).any(|v| {
+                                    !options.iter().any(|o| {
+                                        o["value"].as_str().or_else(|| o["label"].as_str())
+                                            == Some(*v)
+                                    })
+                                }) {
+                                    return Err("Answer option is no longer available".into());
+                                }
+                            }
+                        }
+                        if values.iter().any(|v| !unique.insert(*v)) {
+                            return Err("Duplicate answer selection".into());
+                        }
+                    }
+                }
+            }
         }
         _ => return Err("Unsupported command".into()),
     }
@@ -394,6 +457,45 @@ mod tests {
         });
     }
 
+    #[test]
+    fn preflight_checks_current_approval_options_and_question_shape() {
+        let mut p = json!({"thread":{"id":"t"},"runtimeRequests":[{"id":"a","status":"pending","kind":"permission","responseCapability":{"type":"live"}},{"id":"q","status":"pending","kind":"user_input","responseCapability":{"type":"live"}}],"turnItems":[{"requestId":"a","options":[{"decision":"decline"}]},{"requestId":"q","questions":[{"id":"x","multiSelect":true,"minSelections":2,"options":[{"label":"one"},{"label":"two"}]}]}]});
+        let c = command(
+            "t",
+            "c",
+            "approval",
+            Some("a".into()),
+            Some("accept".into()),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(validate_command(&c, &p).is_err());
+        let c = command(
+            "t",
+            "c",
+            "input",
+            Some("q".into()),
+            None,
+            Some(json!({"x":["one","two"]})),
+            None,
+        )
+        .unwrap();
+        assert!(validate_command(&c, &p).is_ok());
+        p["turnItems"][1]["questions"][0]["options"][1]["label"] = json!("three");
+        assert!(validate_command(&c, &p).is_err());
+        let c = command(
+            "t",
+            "c",
+            "input",
+            Some("q".into()),
+            None,
+            Some(json!({"x":["one","one"]})),
+            None,
+        )
+        .unwrap();
+        assert!(validate_command(&c, &p).is_err());
+    }
     #[test]
     fn command_preflight_rejects_stale_and_wrong_targets() {
         let mut projection = json!({"thread":{"id":"t"},"runs":[{"id":"r","status":"running"}],

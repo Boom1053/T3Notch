@@ -60,10 +60,10 @@ const phasePriority={"Needs approval":50,"Needs input":40,"Failed":30,"Working":
 function active(){return (state.shell?.threads||[]).filter(t=>!t.archivedAt&&!t.settledAt&&!t.deletedAt&&phase(t)&&(phase(t)!=="Done"||(prefs.keepFinishedUntilReviewed&&(t.latestTurn?.turnId||t.latestTurn?.completedAt||state.completed.has(t.id))&&!state.reviewed.has(completionKey(t))))).sort((a,b)=>(phasePriority[phase(b)]||0)-(phasePriority[phase(a)]||0));}
 function updateShell(s){
  const previous=state.shell?.threads?.find(t=>t.id===state.focused),incoming=s.threads?.find(t=>t.id===state.focused);
- if(previous&&incoming&&previous.machineId!==incoming.machineId)state.detail=null;
+ if(previous&&incoming&&(previous.machineId!==incoming.machineId||previous.latestTurn?.turnId!==incoming.latestTurn?.turnId))state.detail=null;
  state.shell=s;
- for(const t of s.threads||[]){const p=phase(t);if(p&&p!=="Done"){state.seenActive.add(t.id);state.completed.delete(t.id);}else if(p==="Done"&&state.seenActive.has(t.id)){state.completed.add(t.id);state.seenActive.delete(t.id);if(prefs.celebrateMilestones)celebrate("Turn complete",t.title);}}
- const rows=active();const priority=rows.find(t=>t.hasPendingApprovals||t.hasPendingUserInput);
+ for(const t of s.threads||[]){const p=phase(t);if(t.stale)continue;if(p&&p!=="Done"){state.seenActive.add(t.id);state.completed.delete(t.id);}else if(p==="Done"&&state.seenActive.has(t.id)){state.completed.add(t.id);state.seenActive.delete(t.id);if(prefs.celebrateMilestones)celebrate("Turn complete",t.title);}}
+ const rows=active();const priority=rows.find(t=>!t.stale&&(t.hasPendingApprovals||t.hasPendingUserInput));
  if(priority && !rows.some(t=>t.id===state.focused&&(t.hasPendingApprovals||t.hasPendingUserInput)))state.focused=priority.id;
  if(!rows.some(t=>t.id===state.focused))state.focused=rows[0]?.id||null;
  if(state.detail?.id!==state.focused)state.detail=null;
@@ -143,7 +143,7 @@ function addQuestion(box,slide,q,draft,slides,index){
  }
  if(!fields.length||q.allowCustomAnswer){const input=el("input");input.type="text";input.placeholder="Your answer";if(typeof saved==="string"&&!fields.some(f=>f.value===saved))input.value=saved;fields.push(input);box.append(input);}
  const read=()=>questionAnswer(q,fields.filter(f=>f.type==="text"||f.checked).map(f=>f.value));
- const remember=()=>{const result=read();if(result.valid){draft[q.id]=result.value;promptDrafts.set(slide.key,draft);}};
+ const remember=()=>{const result=read();if(result.valid)draft[q.id]=result.value;else delete draft[q.id];answeredSlides.delete(slide.id);promptDrafts.set(slide.key,draft);};
  for(const f of fields){f.addEventListener("input",remember);f.addEventListener("change",remember);}
  const advance=btn("Continue",async()=>{const result=read();if(!result.valid){error.textContent="Choose an answer before continuing.";return;}draft[q.id]=result.value;promptDrafts.set(slide.key,draft);answeredSlides.add(slide.id);
   const all=(slide.p.p.questions||[]).every(question=>Object.hasOwn(draft,question.id)&&answeredSlides.has(JSON.stringify([JSON.parse(slide.key)[0],slide.p.id,question.id])));
@@ -165,15 +165,15 @@ function promptBox(p,draftKey=""){
  }return box;
 }
 function render(force=false){
- const rows=active(),t=rows.find(x=>x.id===state.focused),attention=rows.some(x=>x.hasPendingApprovals||x.hasPendingUserInput),expanded=state.hover||state.force||(attention&&prefs.expandOnAttention)||!state.connected||state.settings||!!state.milestone;
- const attentionKey=rows.filter(x=>x.hasPendingApprovals||x.hasPendingUserInput).map(x=>x.id+":"+(x.pendingRuntimeRequest?.id||x.latestTurn?.turnId||"")).join("|");if(attentionKey&&attentionKey!==state.lastAttention&&prefs.soundOnAttention)invoke("attention_sound").catch(()=>{});state.lastAttention=attentionKey;
+ const rows=active(),t=rows.find(x=>x.id===state.focused),attention=rows.some(x=>!x.stale&&(x.hasPendingApprovals||x.hasPendingUserInput)),expanded=state.hover||state.force||(attention&&prefs.expandOnAttention)||!state.connected||state.settings||!!state.milestone;
+ const attentionKey=rows.filter(x=>!x.stale&&(x.hasPendingApprovals||x.hasPendingUserInput)).map(x=>x.id+":"+(x.pendingRuntimeRequest?.id||x.latestTurn?.turnId||"")).join("|");if(attentionKey&&attentionKey!==state.lastAttention&&prefs.soundOnAttention)invoke("attention_sound").catch(()=>{});state.lastAttention=attentionKey;
  root.classList.toggle("attention",attention&&expanded);root.classList.toggle("expanded",expanded);root.style.opacity=state.connected&&!rows.length&&!expanded&&!state.hover?"0":"1";body.hidden=!expanded;
- $("status").textContent=!state.connected?"Setup":phase(t||{})||"Idle";
+ $("status").textContent=!state.connected?"Setup":t?.stale?"Stale":phase(t||{})||"Idle";
  const brand=provider(t);if($("logo").dataset.brand!==brand){$("logo").dataset.brand=brand;$("logo").replaceChildren(providerMark(t));} $("logo").classList.toggle("pulse",["Working","Starting"].includes(phase(t||{})));
  $("clock").textContent=elapsed(t);$("count").textContent=state.demo?"Demo":rows.length>1?rows.length:"";
  const width=expanded?Math.max(470,Math.min(rows.length,3)*152+(Math.min(rows.length,3)-1)*7+32)+28:436;
  const detailKey=state.detail?.activities?.map(x=>[x.id,x.kind,x.summary,x.payload])||[];
- const key=JSON.stringify([state.connected,expanded,state.settings,rows.map(x=>[x.id,x.machineId,x.title,phase(x),x.branch,x.latestTurn?.turnId]),t?.id,detailKey,state.error,state.promptBusy,state.milestone,prefs,state.profiles,state.machineErrors,state.update,state.demo?.step]);
+ const key=JSON.stringify([state.connected,expanded,state.settings,rows.map(x=>[x.id,x.machineId,x.stale,x.title,phase(x),x.branch,x.latestTurn?.turnId]),t?.id,detailKey,state.error,state.promptBusy,state.milestone,prefs,state.profiles,state.machineErrors,state.update,state.demo?.step]);
  if(force||key!==state.lastRender){state.lastRender=key;
   if(state.settings){if(!content.querySelector("#settings-panel")||force){content.replaceChildren(settingsView());}}
   else if(!state.connected){if(!content.querySelector("#token")){content.replaceChildren();const token=el("input");token.id="token";token.type="password";token.placeholder="Bearer token (optional)";const copy=btn("Copy command",async()=>{try{await navigator.clipboard.writeText("t3 auth session issue --token-only");copy.textContent="Copied";}catch{state.error="Run t3 auth session issue --token-only in your terminal.";render(true);}});append(content,el("h2","Connect to T3 Code"),el("p","Start T3 Code on this machine, then connect. You can also paste a bearer token." ,"subtle"),token,append(el("div",undefined,"buttons"),btn("Connect",()=>connect(token.value),true),copy),append(el("div",undefined,"buttons"),btn("Quick start",openWalkthrough),btn("Settings",openSettings)));}}
@@ -181,7 +181,7 @@ function render(force=false){
    const groups=new Map();for(const r of rows){const machine=r.machineId||"local";if(!groups.has(machine))groups.set(machine,{label:r.machineLabel||"Local",projects:new Map()});const g=groups.get(machine);const project=r.projectId||"unknown";if(!g.projects.has(project))g.projects.set(project,{title:state.shell.projects?.find(p=>p.id===project)?.title||"Project",items:[]});g.projects.get(project).items.push(r);}
    for(const [machine,g] of groups){if(groups.size>1||machine!=="local")content.append(el("h3",g.label.toUpperCase(),"machine-heading"));for(const {title:name,items} of g.projects.values()){const deck=el("div",undefined,"deck");for(const r of items){const card=el("button",undefined,"card"+(r.id===state.focused?" active":"")+(r.hasPendingApprovals||r.hasPendingUserInput?" needs":""));append(card,append(el("div",undefined,"row"),providerMark(r,11),el("small",r.modelSelection?.model||"Agent")),el("strong",r.title),el("span",phase(r)+(phase(r)==="Done"?" · Dismiss":""),"phase"));card.onclick=()=>{if(phase(r)==="Done"){markReviewed(r);updateShell(state.shell);}else{state.focused=r.id;state.detail=null;if(state.demo?.step===3){state.demo.switched=true;state.demo.caption="That is the switch. The notch follows the selected agent.";state.detail={id:r.id,activities:[]};}}render(true);poll(true);};deck.append(card);}append(content,el("h3",name.toUpperCase(),"project-heading"),deck);}}
   }
-  if(t){const header=el("div",undefined,"thread-header");append(header,append(el("div",undefined,"row spread"),el("h3",(state.shell.projects?.find(p=>p.id===t.projectId)?.title||"T3NOTCH").toUpperCase()),el("span",phase(t),"phase-chip phase-"+phase(t).toLowerCase().replace(/\s+/g,"-"))),el("h2",t.title),append(el("div",undefined,"row"),providerMark(t,11),el("span",t.modelSelection?.model||"Agent","model-name"),el("span","|","subtle"),el("span",(t.machineLabel||state.descriptor?.label||"Local")+" · "+(t.machinePlatform||"Windows"),"subtle")),el("div",(timingLabel(t)+(t.branch?" | "+t.branch:"")),"subtle"));content.append(header);
+  if(t){const header=el("div",undefined,"thread-header");if(t.stale)content.append(el("p","Connection interrupted. Showing last known state.","subtle"));append(header,append(el("div",undefined,"row spread"),el("h3",(state.shell.projects?.find(p=>p.id===t.projectId)?.title||"T3NOTCH").toUpperCase()),el("span",t.stale?"Stale":phase(t),"phase-chip phase-"+(t.stale?"stale":phase(t).toLowerCase().replace(/\s+/g,"-")))),el("h2",t.title),append(el("div",undefined,"row"),providerMark(t,11),el("span",t.modelSelection?.model||"Agent","model-name"),el("span","|","subtle"),el("span",(t.machineLabel||state.descriptor?.label||"Local")+" · "+(t.machinePlatform||"Windows"),"subtle")),el("div",(timingLabel(t)+(t.branch?" | "+t.branch:"")),"subtle"));content.append(header);
    const all=activities(state.detail),tools=recentActivity(state.detail,prefs.activityRows);
    if(tools.length){const feed=el("div",undefined,"activity-feed");const title=el("div",undefined,"row");append(title,el("h3","ACTIVITY"),tools.some(a=>!a.done)?el("span","▏","streaming-caret"):null);append(feed,title,...tools.map(activityRow));content.append(feed);}
    const ctx=all.filter(a=>a.kind==="context-window.updated").at(-1)?.payload;if(ctx&&Number.isFinite(ctx.usedTokens)){header.firstChild.insertBefore(contextGauge(ctx),header.firstChild.lastChild);const row=el("div",undefined,"row spread context-detail");row.append(el("span","Context","subtle"),el("span",Math.round(ctx.usedTokens/1000)+"k"+(ctx.maxTokens?" / "+Math.round(ctx.maxTokens/1000)+"k":"")+(ctx.toolUses!=null?" · "+ctx.toolUses+" tools":""),"subtle"));content.append(row);}
@@ -189,7 +189,7 @@ function render(force=false){
    if(plan.length){const tasks=el("div",undefined,"task-list");append(tasks,el("h3","TASKS"),...plan.slice(0,prefs.taskRows).map(p=>taskRow(p,t)));content.append(tasks);}
    if(plan.length>prefs.taskRows)content.append(el("div","+"+(plan.length-prefs.taskRows)+" more","subtle"));
    const pending=prompts(state.detail);if(pending.length&&!t.stale)content.append(promptCarousel(pending));
-   const actions=el("div",undefined,"buttons");if(phase(t)==="Done")actions.append(btn("Dismiss",()=>{markReviewed(t);updateShell(state.shell);render(true);}));if(!state.demo)actions.append(btn("Open in T3 Code",async()=>{try{await invoke("open_thread",{machineId:t.machineId||"local",threadId:t.rawId||t.id,desktop:prefs.openInDesktopApp});if(phase(t)==="Done"){markReviewed(t);updateShell(state.shell);render(true);}}catch(e){state.error=String(e);render(true);}}));if(phase(t)!=="Done"&&(!t.protocolV2||t.activeRunId))actions.append(btn("Interrupt",()=>{if(confirm("Interrupt this turn?"))perform("interrupt",{turnId:t.protocolV2?t.activeRunId:t.latestTurn?.turnId});}));if(phase(t)==="Done"){actions.classList.add("review-bar");actions.prepend(el("span","✓ Finished · not reviewed yet","review-label"));}content.append(actions);
+   const actions=el("div",undefined,"buttons");if(phase(t)==="Done")actions.append(btn("Dismiss",()=>{markReviewed(t);updateShell(state.shell);render(true);}));if(!state.demo)actions.append(btn("Open in T3 Code",async()=>{try{await invoke("open_thread",{machineId:t.machineId||"local",threadId:t.rawId||t.id,desktop:prefs.openInDesktopApp});if(phase(t)==="Done"){markReviewed(t);updateShell(state.shell);render(true);}}catch(e){state.error=String(e);render(true);}}));if(!t.stale&&phase(t)!=="Done"&&(!t.protocolV2||t.activeRunId))actions.append(btn("Interrupt",()=>{if(confirm("Interrupt this turn?"))perform("interrupt",{turnId:t.protocolV2?t.activeRunId:t.latestTurn?.turnId},t.id);}));if(phase(t)==="Done"){actions.classList.add("review-bar");actions.prepend(el("span","✓ Finished · not reviewed yet","review-label"));}content.append(actions);
   }else content.append(el("p","No agents running yet.","subtle"));
    if(state.demo){const controls=el("div",undefined,"buttons");if(state.demo.step===2)controls.append(btn("Try multiple agents",()=>{state.demo.step=3;demoFrame();},true));if(state.demo.step===3&&state.demo.switched)controls.append(btn("Test local connection",testDemoConnection,true));controls.append(btn("End walkthrough",endDemo));content.append(el("p","Quick start: "+state.demo.caption,"subtle"),controls);}else content.append(btn("Settings",openSettings));
   } else content.replaceChildren();
@@ -292,16 +292,45 @@ function demoFrame(){const d=state.demo;if(!d)return;if(d.step===3){const make=(
 function advanceDemo(){if(!state.demo||state.demo.step>=2)return;state.demo.step++;demoFrame();if(state.demo.step===2)celebrate("Plan complete","Demo");render(true);}
 async function testDemoConnection(){const d=state.demo;if(!d||d.testing)return;d.testing=true;d.caption="Testing the local T3 Code connection...";render(true);try{const result=await invoke("connect",{token:null});if(state.demo===d){d.caption="Connected to T3 Code. "+(result.shell?.threads?.length??0)+" thread(s) found.";d.old.connected=true;}}catch(e){if(state.demo===d)d.caption="Connection test failed: "+String(e);}finally{if(state.demo===d){d.testing=false;render(true);}}}
 function endDemo(){const d=state.demo;if(!d)return;Object.assign(state,d.old);state.demo=null;state.force=false;state.milestone=null;state.error="";try{localStorage.setItem("quick-start-seen","1");}catch{}render(true);poll(true);}
-function combine(machines){
- const result={threads:[],projects:[]};const seen=new Set();
+const accessPaths=new Map();
+function selectAccessPaths(machines,history,now=Date.now()){
+ const groups=new Map(),chosen=[];
  const priority=m=>m.id==="local"?0:m.id.startsWith("relay:")?2:1;
- for(const m of machines.filter(x=>x.shell).sort((a,b)=>priority(a)-priority(b))){
+ for(const m of machines){const env=m.descriptor?.environmentId||m.id;if(!groups.has(env))groups.set(env,[]);groups.get(env).push(m);}
+ for(const [env,paths] of groups){
+  const available=paths.filter(m=>m.shell).sort((a,b)=>priority(a)-priority(b));
+  const local=available.find(m=>m.id==="local"),direct=paths.find(m=>priority(m)===1),relay=available.find(m=>priority(m)===2);
+  let h=history.get(env)||{path:null,failures:0,probes:0,probeAt:0,last:null};
+  if(local){h={path:local.id,failures:0,probes:0,probeAt:0,last:local};chosen.push(local);}
+  else if(direct&&relay){
+   if(h.path===relay.id){
+    if(!direct.shell){h.probes=0;h.probeAt=0;}
+    else if(!h.probeAt||now-h.probeAt>=60000){h.probes++;h.probeAt=now;}
+    if(h.probes>=2){h={path:direct.id,failures:0,probes:0,probeAt:0,last:direct};chosen.push(direct);}
+    else{h.last=relay;chosen.push(relay);}
+   }else if(direct.shell){h={path:direct.id,failures:0,probes:0,probeAt:0,last:direct};chosen.push(direct);}
+   else{
+    if(!direct.retrying)h.failures++;
+    const unauthorized=/HTTP (401|403)|expired|pair again|unauthorized/i.test(direct.error||"");
+    if(h.failures>=2||unauthorized||!h.last?.shell){h={path:relay.id,failures:0,probes:0,probeAt:0,last:relay};chosen.push(relay);}
+    else if(h.last){chosen.push({...h.last,stale:true});}
+   }
+  }else if(available.length){const m=available[0];h={path:m.id,failures:0,probes:0,probeAt:0,last:m};chosen.push(m);}
+  else if(h.last?.shell&&paths.some(m=>m.id===h.path)){chosen.push({...h.last,stale:true});}
+  history.set(env,h);
+ }
+ for(const env of history.keys())if(!groups.has(env))history.delete(env);
+ return chosen;
+}
+function combine(machines,history=new Map(),now=Date.now()){
+ const result={threads:[],projects:[]};const seen=new Set();
+ for(const m of selectAccessPaths(machines,history,now)){
   const environment=m.descriptor?.environmentId||m.id;if(seen.has(environment))continue;seen.add(environment);
   const prefix=encodeURIComponent(environment)+":";
   const label=m.descriptor?.label||m.id;
   const platform=[m.descriptor?.platform?.os,m.descriptor?.platform?.arch].filter(Boolean).join(" · ");
   for(const p of m.shell.projects||[])result.projects.push({...p,id:prefix+p.id});
-  for(const raw of m.shell.threads||[]){const t=normalizeThread(raw,m.shell.schemaVersion);result.threads.push({...t,id:prefix+t.id,rawId:t.id,projectId:prefix+t.projectId,environmentId:environment,machineId:m.id,machineLabel:label,machinePlatform:platform});}
+  for(const raw of m.shell.threads||[]){const t=normalizeThread(raw,m.shell.schemaVersion);result.threads.push({...t,id:prefix+t.id,rawId:t.id,projectId:prefix+t.projectId,environmentId:environment,machineId:m.id,machineLabel:label,machinePlatform:platform,stale:!!m.stale});}
  }
  return result;
 }
@@ -323,9 +352,9 @@ async function poll(force=false){
   state.connected=ms.some(m=>m.shell);
   state.machineErrors=ms.filter(m=>m.error).map(m=>(m.descriptor?.label||m.id)+": "+m.error);
   state.error=data.vaultError||(!state.connected?(state.machineErrors[0]||state.localError):"");
-  const result=combine(ms);updateShell(result);
+  const result=combine(ms,accessPaths);if(result.threads.some(t=>t.stale))state.connected=true;updateShell(result);
   const t=active().find(x=>x.id===state.focused);
-  if(t){const m=ms.find(x=>x.id===t.machineId),key=detailCacheKey(t,m),cached=detailCache.get(t.id);
+  if(t&&!t.stale){const m=ms.find(x=>x.id===t.machineId),key=detailCacheKey(t,m),cached=detailCache.get(t.id);
    const canReuse=!force&&m?.shell?.snapshotSequence!=null&&cached?.key===key&&Date.now()-cached.at<5000;
    const normalized=canReuse?cached.detail:normalizeDetail(await invoke("detail",{threadId:t.rawId,machineId:t.machineId}),t);
    if(!canReuse){detailCache.set(t.id,{key,detail:normalized,at:Date.now()});if(detailCache.size>64)detailCache.delete(detailCache.keys().next().value);}

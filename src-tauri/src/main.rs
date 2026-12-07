@@ -362,6 +362,10 @@ async fn relay_refresh(api: State<'_, Api>) -> Result<Value, String> {
 #[tauri::command]
 async fn relay_begin(api: State<'_, Api>, token: String) -> Result<Value, String> {
     let mut current = api.relay_session.lock().await;
+    if let Some(session) = current.as_mut() {
+        session.authorize_relay(token).await?;
+        return Ok(session.public_status());
+    }
     let session = remote::connect_session::ConnectSession::begin(&api.client, token).await?;
     let status = session.public_status();
     *current = Some(session);
