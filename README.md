@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/icon.png" width="128" alt="Original T3Notch icon">
+<img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/icon.png" width="96" alt="Original T3Notch icon">
 
 # T3Notch for Windows
 
@@ -59,39 +59,26 @@ The CI download is a ZIP containing the Windows build. Extract it before running
 - Native Windows settings, system tray, display selection and launch at login.
 - DPAPI-protected credentials, NSIS installation and signed updater infrastructure.
 
-## A look around
+## Preview
 
-The following images are the original [T3Notch upstream previews](https://github.com/zortos293/T3Notch/tree/f334abd225cd872b87b72a351800bc06ba064a7d/docs), shown as design references for this Windows rewrite. They depict the original macOS app, not screenshots captured from the Windows build.
+<sub>Original macOS screenshots from upstream, provided as design references for the Windows port. Click any image to enlarge.</sub>
 
-### The notch in action
+| Live activity | Multiple agents | Questions |
+| :---: | :---: | :---: |
+| <a href="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/notch.png"><img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/notch.png" width="220" alt="Expanded notch"></a> | <a href="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/agents.png"><img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/agents.png" width="220" alt="Agent cards"></a> | <a href="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/question.png"><img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/question.png" width="220" alt="Pending question"></a> |
 
-![Expanded notch with agent activity and tasks](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/notch.png)
+<details>
+<summary>More screenshots (6)</summary>
 
-![Collapsed notch](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/pill.png)
+| Collapsed notch | Finished agent | Merge celebration |
+| :---: | :---: | :---: |
+| <a href="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/pill.png"><img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/pill.png" width="220" alt="Collapsed notch"></a> | <a href="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/done.png"><img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/done.png" width="220" alt="Finished agent"></a> | <a href="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/merged.png"><img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/merged.png" width="220" alt="Merge celebration"></a> |
 
-### Several agents at once
+| Settings | Quick Start | Connection check |
+| :---: | :---: | :---: |
+| <a href="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/settings.png"><img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/settings.png" width="220" alt="Settings"></a> | <a href="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/quickstart.png"><img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/quickstart.png" width="220" alt="Quick Start"></a> | <a href="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/quickstart-check.png"><img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/quickstart-check.png" width="220" alt="Connection check"></a> |
 
-![Agent cards grouped by project](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/agents.png)
-
-### Questions and approvals
-
-![Pending agent question](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/question.png)
-
-### Completed tasks and merged branches
-
-![Finished agent review](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/done.png)
-
-![Merge celebration with confetti](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/merged.png)
-
-### Control panel
-
-![Original settings control panel](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/settings.png)
-
-### Interactive Quick Start
-
-![Original onboarding walkthrough](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/quickstart.png)
-
-![Connection check during onboarding](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/quickstart-check.png)
+</details>
 
 ## Compatibility
 
