@@ -11,7 +11,7 @@ A Windows-only fork of [T3Notch](https://github.com/zortos293/T3Notch), bringing
 
 ## Project status
 
-The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.1.0. It provides a local API client, floating notch, agent cards, tasks, approvals, input and interrupt controls. Remote pairing, persistent credentials, full settings, onboarding, merge celebrations and signed updates are not implemented yet. No public Windows release is available yet.
+The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.2.0. Local polling, direct remote pairing, DPAPI-protected remote credentials, agent cards, activity and task lists, approvals, questions, interruption, settings, multi-monitor positioning, launch at login, a quick-start demo, merge watching and the signed updater are implemented. T3 Connect relay compatibility, exact visual and animation parity, full onboarding parity and validation against real T3 Code on all three Windows targets remain outstanding. No public Windows release is available yet.
 
 ## Target platforms
 
@@ -61,3 +61,7 @@ Skip the first command if the upstream remote already exists. Review and adapt c
 ## Attribution
 
 Original T3Notch by zortos293. This independent Windows project is not affiliated with or endorsed by T3 Code. The upstream repository has no declared license at the recorded baseline; redistribution of its code or assets requires appropriate permission outside GitHub's permitted fork functionality.
+
+## Signed releases
+
+Use elease.ps1 with the locally generated, password-protected updater key stored outside the repository. The release workflow requires TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD as GitHub Actions secrets. Windows releases use windows-v tags and include an NSIS installer, updater signature, SHA-256 checksum and latest.json. The signing key is never committed. Updater signing is not Windows Authenticode signing.

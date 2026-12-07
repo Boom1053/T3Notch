@@ -1,0 +1,11 @@
+const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
+const {version}=JSON.parse(fs.readFileSync("src-tauri/tauri.conf.json","utf8"));
+const root="src-tauri/target/release/bundle/nsis";
+const asset="T3Notch_"+version+"_x64-setup.exe";
+const sig=fs.readFileSync(path.join(root,asset+".sig"),"utf8").trim();
+if(!sig)throw Error("Empty updater signature");
+const tag="windows-v"+version;
+const manifest={version,notes:"See GitHub release notes.",pub_date:new Date().toISOString(),platforms:{"windows-x86_64":{signature:sig,url:"https://github.com/Boom1053/T3Notch/releases/download/"+tag+"/"+asset}}};
+fs.writeFileSync(path.join(root,"latest.json"),JSON.stringify(manifest,null,2)+"\n");
+fs.writeFileSync(path.join(root,asset+".sha256"),crypto.createHash("sha256").update(fs.readFileSync(path.join(root,asset))).digest("hex")+"  "+asset+"\n");
+console.log("Prepared signed Windows release files for "+tag);

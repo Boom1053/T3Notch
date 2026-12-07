@@ -1,10 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod merges;
+mod remote;
+mod updates;
+mod window;
 use chrono::Utc;
 use reqwest::{Client, Url};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::{path::PathBuf, time::Duration};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
+use tauri::Emitter;
 use tauri::{Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -12,11 +18,14 @@ use uuid::Uuid;
 struct Api {
     client: Client,
     session: Mutex<Option<Session>>,
+    remotes: Mutex<Result<BTreeMap<String, remote::Remote>, String>>,
 }
 #[derive(Clone)]
 struct Session {
     endpoint: Url,
     token: String,
+    remote: Option<remote::Remote>,
+    descriptor: Value,
 }
 fn endpoint(port: u16) -> Url {
     Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap()
@@ -37,11 +46,17 @@ async fn request(api: &Api, s: &Session, url: Url, body: Option<Value>) -> Resul
     if url.origin() != s.endpoint.origin() {
         return Err("Invalid API origin".into());
     }
+    let method = if body.is_some() { "POST" } else { "GET" };
     let req = match body {
-        Some(b) => api.client.post(url).json(&b),
-        None => api.client.get(url),
+        Some(b) => api.client.post(url.clone()).json(&b),
+        None => api.client.get(url.clone()),
     };
-    let response = req.bearer_auth(&s.token).send().await.map_err(|e| {
+    let req = if let Some(r) = &s.remote {
+        r.authorize(method, &url, req)?
+    } else {
+        req.bearer_auth(&s.token)
+    };
+    let response = req.send().await.map_err(|e| {
         if e.is_timeout() {
             "T3 Code request timed out".into()
         } else {
@@ -124,6 +139,8 @@ async fn connect(api: State<'_, Api>, token: Option<String>) -> Result<Value, St
     let s = Session {
         endpoint: e,
         token: t,
+        remote: None,
+        descriptor: descriptor.clone(),
     };
     let shell = request(
         &api,
@@ -135,16 +152,116 @@ async fn connect(api: State<'_, Api>, token: Option<String>) -> Result<Value, St
     *api.session.lock().await = Some(s);
     Ok(json!({"descriptor":descriptor,"shell":shell}))
 }
-async fn session(api: &Api) -> Result<Session, String> {
+async fn session(api: &Api, machine_id: Option<&str>) -> Result<Session, String> {
+    if let Some(id) = machine_id.filter(|x| *x != "local") {
+        let guard = api.remotes.lock().await;
+        let r = guard
+            .as_ref()
+            .map_err(Clone::clone)?
+            .get(id)
+            .filter(|r| r.enabled)
+            .ok_or("Machine unavailable")?
+            .clone();
+        return remote_session(r);
+    }
     api.session
         .lock()
         .await
         .clone()
         .ok_or("Not connected".into())
 }
+fn remote_session(r: remote::Remote) -> Result<Session, String> {
+    let endpoint = Url::parse(&r.endpoint).map_err(|_| "Invalid remote endpoint")?;
+    Ok(Session {
+        endpoint,
+        token: String::new(),
+        descriptor: json!({"environmentId":r.id,"label":r.label}),
+        remote: Some(r),
+    })
+}
+#[tauri::command]
+async fn machines(api: State<'_, Api>) -> Result<Value, String> {
+    let g = api.remotes.lock().await;
+    Ok(json!(g
+        .as_ref()
+        .map_err(Clone::clone)?
+        .values()
+        .map(remote::Remote::public)
+        .collect::<Vec<_>>()))
+}
+#[tauri::command]
+async fn pair_machine(
+    api: State<'_, Api>,
+    link: String,
+    code: Option<String>,
+    insecure: bool,
+) -> Result<Value, String> {
+    let r = remote::pair(&api.client, &link, code.as_deref(), insecure).await?;
+    let result = r.public();
+    let mut g = api.remotes.lock().await;
+    let mut next = g.as_ref().map_err(Clone::clone)?.clone();
+    next.insert(r.id.clone(), r);
+    remote::save(&next)?;
+    *g = Ok(next);
+    Ok(result)
+}
+#[tauri::command]
+async fn machine_change(
+    api: State<'_, Api>,
+    id: String,
+    enabled: Option<bool>,
+    remove: bool,
+) -> Result<(), String> {
+    let mut g = api.remotes.lock().await;
+    let mut next = g.as_ref().map_err(Clone::clone)?.clone();
+    if remove {
+        next.remove(&id);
+    } else if let Some(r) = next.get_mut(&id) {
+        r.enabled = enabled.unwrap_or(r.enabled);
+    } else {
+        return Err("Machine not found".into());
+    }
+    remote::save(&next)?;
+    *g = Ok(next);
+    Ok(())
+}
+#[tauri::command]
+async fn world(api: State<'_, Api>) -> Result<Value, String> {
+    let mut sessions: Vec<(String, Session)> = Vec::new();
+    if let Some(s) = api.session.lock().await.clone() {
+        sessions.push(("local".into(), s));
+    }
+    let mut vault_error = None;
+    match &*api.remotes.lock().await {
+        Ok(m) => {
+            for r in m.values().filter(|r| r.enabled) {
+                if let Ok(s) = remote_session(r.clone()) {
+                    sessions.push((r.id.clone(), s));
+                }
+            }
+        }
+        Err(e) => vault_error = Some(e.clone()),
+    }
+    let api = &*api;
+    let values = futures_util::future::join_all(sessions.iter().map(|(id, s)| async move {
+        match request(
+            &api,
+            s,
+            s.endpoint.join("api/orchestration/shell").unwrap(),
+            None,
+        )
+        .await
+        {
+            Ok(shell) => json!({"id":id,"descriptor":s.descriptor,"shell":shell}),
+            Err(error) => json!({"id":id,"descriptor":s.descriptor,"error":error}),
+        }
+    }))
+    .await;
+    Ok(json!({"machines":values,"vaultError":vault_error}))
+}
 #[tauri::command]
 async fn shell(api: State<'_, Api>) -> Result<Value, String> {
-    let s = session(&api).await?;
+    let s = session(&api, None).await?;
     request(
         &api,
         &s,
@@ -154,8 +271,12 @@ async fn shell(api: State<'_, Api>) -> Result<Value, String> {
     .await
 }
 #[tauri::command]
-async fn detail(api: State<'_, Api>, thread_id: String) -> Result<Value, String> {
-    let s = session(&api).await?;
+async fn detail(
+    api: State<'_, Api>,
+    thread_id: String,
+    machine_id: Option<String>,
+) -> Result<Value, String> {
+    let s = session(&api, machine_id.as_deref()).await?;
     let mut u = s.endpoint.join("api/orchestration/threads/").unwrap();
     u.path_segments_mut()
         .map_err(|_| "Invalid path")?
@@ -172,8 +293,9 @@ async fn dispatch(
     decision: Option<String>,
     answers: Option<Value>,
     turn_id: Option<String>,
+    machine_id: Option<String>,
 ) -> Result<Value, String> {
-    let s = session(&api).await?;
+    let s = session(&api, machine_id.as_deref()).await?;
     let mut b = json!({"commandId":Uuid::new_v4().to_string(),"threadId":thread_id,"createdAt":Utc::now().to_rfc3339()});
     match action.as_str() {
         "approval" => {
@@ -211,11 +333,24 @@ async fn dispatch(
     Ok(r)
 }
 #[tauri::command]
-fn fit(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
-    let monitor = window
-        .current_monitor()
-        .map_err(|e| e.to_string())?
-        .or(window.primary_monitor().map_err(|e| e.to_string())?)
+fn fit(
+    window: WebviewWindow,
+    width: f64,
+    height: f64,
+    display: Option<String>,
+) -> Result<(), String> {
+    let preferred = display.and_then(|name| {
+        window
+            .available_monitors()
+            .ok()?
+            .into_iter()
+            .find(|m| m.name() == Some(&name))
+    });
+    let monitor = preferred
+        .or(window
+            .current_monitor()
+            .map_err(|e| e.to_string())?
+            .or(window.primary_monitor().map_err(|e| e.to_string())?))
         .ok_or("No display")?;
     let scale = monitor.scale_factor();
     let w = (width.clamp(200., 540.) * scale).round() as u32;
@@ -231,7 +366,118 @@ fn fit(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
             monitor.position().y,
         ))
         .map_err(|e| e.to_string())?;
+    window::apply_region(&window, w, h, scale)?;
+    window
+        .set_ignore_cursor_events(height <= 32.)
+        .map_err(|e| e.to_string())?;
     Ok(())
+}
+#[tauri::command]
+fn displays(window: WebviewWindow) -> Result<Vec<String>, String> {
+    Ok(window
+        .available_monitors()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter_map(|m| m.name().cloned())
+        .collect())
+}
+#[tauri::command]
+async fn open_thread(
+    api: State<'_, Api>,
+    machine_id: Option<String>,
+    thread_id: String,
+    desktop: bool,
+) -> Result<(), String> {
+    let s = session(&api, machine_id.as_deref()).await?;
+    let mut u = s
+        .endpoint
+        .join("threads/")
+        .map_err(|_| "Invalid thread URL")?;
+    u.path_segments_mut()
+        .map_err(|_| "Invalid path")?
+        .pop_if_empty()
+        .push(
+            s.descriptor["environmentId"]
+                .as_str()
+                .ok_or("Missing environment identity")?,
+        )
+        .push(&thread_id);
+    if desktop && s.remote.is_none() {
+        let mut cmd = tokio::process::Command::new("tasklist.exe");
+        cmd.args(["/FO", "CSV", "/NH", "/FI", "IMAGENAME eq T3 Code.exe"])
+            .creation_flags(0x08000000);
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await {
+            if String::from_utf8_lossy(&out.stdout)
+                .to_lowercase()
+                .contains("t3 code.exe")
+                && shell_open("t3code://").is_ok()
+            {
+                return Ok(());
+            }
+        }
+    }
+    shell_open(u.as_str())
+}
+fn shell_open(url: &str) -> Result<(), String> {
+    use std::ffi::c_void;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            op: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let wide: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
+    let op: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if code > 32 {
+        Ok(())
+    } else {
+        Err("Windows could not open T3 Code".into())
+    }
+}
+#[tauri::command]
+fn autostart(enabled: Option<bool>) -> Result<bool, String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let hk = RegKey::predef(HKEY_CURRENT_USER);
+    let (run, _) = hk
+        .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
+        .map_err(|_| "Cannot access startup settings")?;
+    if let Some(e) = enabled {
+        if e {
+            let path = std::env::current_exe().map_err(|_| "Cannot locate application")?;
+            run.set_value("T3Notch", &format!("\"{}\"", path.display()))
+                .map_err(|_| "Cannot register startup")?;
+        } else if let Err(e) = run.delete_value("T3Notch") {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err("Cannot remove startup entry".into());
+            }
+        }
+    }
+    Ok(run.get_value::<String, _>("T3Notch").is_ok())
+}
+#[tauri::command]
+fn attention_sound() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBeep(kind: u32) -> i32;
+    }
+    unsafe {
+        MessageBeep(0x30);
+    }
 }
 fn main() {
     let client = Client::builder()
@@ -241,22 +487,51 @@ fn main() {
         .build()
         .expect("HTTP client");
     tauri::Builder::default()
+        .manage(Mutex::new(merges::Watcher::default()))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Mutex::new(updates::Updates::default()))
         .manage(Api {
             client,
             session: Mutex::new(None),
+            remotes: Mutex::new(remote::load()),
         })
         .invoke_handler(tauri::generate_handler![
-            connect, shell, detail, dispatch, fit
+            connect,
+            shell,
+            detail,
+            dispatch,
+            fit,
+            world,
+            machines,
+            pair_machine,
+            machine_change,
+            displays,
+            open_thread,
+            autostart,
+            attention_sound,
+            window::cursor_near,
+            merges::watch_merges,
+            merges::reset_merge_watch,
+            updates::check_updates,
+            updates::download_update,
+            updates::install_update
         ])
         .setup(|app| {
             let show = MenuItem::with_id(app, "show", "Show T3Notch", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit T3Notch", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quit])?;
+            let settings = MenuItem::with_id(app, "settings", "Settings...", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &settings, &quit])?;
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("T3Notch")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => app.exit(0),
+                    "settings" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.emit("open-settings", ());
+                        }
+                    }
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = w.show();
@@ -269,7 +544,7 @@ fn main() {
             }
             tray.build(app)?;
             if let Some(w) = app.get_webview_window("main") {
-                let _ = fit(w.clone(), 436., 32.);
+                let _ = fit(w.clone(), 436., 32., None);
                 w.show()?;
             }
             Ok(())

@@ -17,8 +17,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
       - run: node --check web/app.js
-      - run: node --test tests/windows.test.cjs
-      - run: cargo check --locked --manifest-path src-tauri/Cargo.toml
+      - run: node --test Tests/windows.test.cjs
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: npm run build
       - uses: actions/upload-artifact@v4
         with:

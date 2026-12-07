@@ -1,0 +1,46 @@
+name: Signed Windows release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the signed Windows release
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: node --test Tests/windows.test.cjs
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Build signed Windows installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run build -- --config src-tauri/tauri.release.conf.json
+      - run: node release-manifest.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-windows-release
+          path: src-tauri/target/release/bundle/nsis/*
+      - name: Publish
+        if: inputs.publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $tag = "windows-v$version"
+          $dir = 'src-tauri/target/release/bundle/nsis'
+          $asset = "$dir/T3Notch_${version}_x64-setup.exe"
+          $prerelease = @()
+          if ($version.Contains('-')) { $prerelease = @('--prerelease') }
+          gh release create $tag $asset "$asset.sig" "$asset.sha256" "$dir/latest.json" --title "T3Notch Windows $version" --generate-notes @prerelease

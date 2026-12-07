@@ -2,9 +2,13 @@
 const invoke = window.__TAURI__.core.invoke;
 const $ = id => document.getElementById(id);
 const root = $("notch"), body = $("expanded"), content = $("content");
-const state = { connected:false, descriptor:null, shell:null, detail:null, focused:null, hover:false, force:false, busy:false, promptBusy:false, reviewed:new Set(), seenActive:new Set(), completed:new Set(), error:"", lastRender:"", settings:false };
+const defaults={expandOnAttention:true,soundOnAttention:true,keepFinishedUntilReviewed:true,celebrateMilestones:true,confetti:true,watchMerges:true,askForgeForMerges:true,activityRows:5,taskRows:5,displayName:"",openInDesktopApp:true,automaticUpdates:true,automaticDownload:true,includePrereleases:false};
+let prefs={...defaults};try{const saved=JSON.parse(localStorage.getItem("settings")||"{}");prefs={...defaults,...saved};}catch{}
+const state = {demo:null,update:{status:"unchecked"},updateBusy:false,localConnected:false,profiles:[],displays:[],startup:false,lastAttention:"",milestone:null,lastPlan:null,localError:"",machineErrors:[], connected:false, descriptor:null, shell:null, detail:null, focused:null, hover:false, force:false, busy:false, promptBusy:false, reviewed:new Set(), seenActive:new Set(), completed:new Set(), error:"", lastRender:"", settings:false };
 function el(tag, text, cls) { const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);if(cls)e.className=cls;return e; }
 function append(parent,...children){parent.append(...children.filter(Boolean));return parent;}
+function provider(t){const v=[t?.session?.providerName,t?.modelSelection?.provider,t?.modelSelection?.instanceId,t?.modelSelection?.model].filter(Boolean).join(" ").toLowerCase();return /claude|anthropic/.test(v)?"claude":/cursor/.test(v)?"cursor":/codex|openai|gpt/.test(v)?"codex":"";}
+function providerMark(t,size=13){const logo=window.providerLogos?.[provider(t)];if(!logo)return el("span","●","provider-fallback");const ns="http://www.w3.org/2000/svg";const svg=document.createElementNS(ns,"svg");svg.setAttribute("viewBox",logo.viewBox);svg.setAttribute("width",size);svg.setAttribute("height",size);svg.setAttribute("fill","currentColor");for(const p of logo.paths){const path=document.createElementNS(ns,"path");path.setAttribute("d",p.d);path.setAttribute("fill-rule",p.rule);svg.append(path);}return svg;}
 function phase(t) {
  if(t.hasPendingApprovals)return "Needs approval";
  if(t.hasPendingUserInput)return "Needs input";
@@ -14,21 +18,23 @@ function phase(t) {
  if(t.latestTurn?.state==="completed"||(t.latestTurn?.state==="interrupted"&&t.latestTurn?.completedAt)||["ready","idle","stopped"].includes(t.session?.status))return "Done";
  return null;
 }
-function active(){return (state.shell?.threads||[]).filter(t=>!t.archivedAt&&!t.settledAt&&phase(t)&&(phase(t)!=="Done"||(state.completed.has(t.id)&&!state.reviewed.has(t.id))));}
+function active(){return (state.shell?.threads||[]).filter(t=>!t.archivedAt&&!t.settledAt&&phase(t)&&(phase(t)!=="Done"||(prefs.keepFinishedUntilReviewed&&state.completed.has(t.id)&&!state.reviewed.has(t.id))));}
 function updateShell(s){
  state.shell=s;
- for(const t of s.threads||[]){const p=phase(t);if(p&&p!=="Done"){state.seenActive.add(t.id);state.completed.delete(t.id);state.reviewed.delete(t.id);}else if(p==="Done"&&state.seenActive.has(t.id)){state.completed.add(t.id);state.seenActive.delete(t.id);}}
+ for(const t of s.threads||[]){const p=phase(t);if(p&&p!=="Done"){state.seenActive.add(t.id);state.completed.delete(t.id);state.reviewed.delete(t.id);}else if(p==="Done"&&state.seenActive.has(t.id)){state.completed.add(t.id);state.seenActive.delete(t.id);if(prefs.celebrateMilestones)celebrate("Turn complete",t.title);}}
  const rows=active();const priority=rows.find(t=>t.hasPendingApprovals||t.hasPendingUserInput);
  if(priority && !rows.some(t=>t.id===state.focused&&(t.hasPendingApprovals||t.hasPendingUserInput)))state.focused=priority.id;
  if(!rows.some(t=>t.id===state.focused))state.focused=rows[0]?.id||null;
  if(state.detail?.id!==state.focused)state.detail=null;
 }
+function celebrate(title,subtitle){state.milestone={title,subtitle,until:Date.now()+4500};setTimeout(()=>{if(state.milestone?.until<=Date.now()){state.milestone=null;render(true);}},4600);}
 function elapsed(t){const a=Date.parse(t?.latestTurn?.startedAt||t?.latestTurn?.requestedAt);if(!Number.isFinite(a))return "";const b=Date.parse(t?.latestTurn?.completedAt);const n=Math.max(0,Math.floor(((Number.isFinite(b)?b:Date.now())-a)/1000));return Math.floor(n/60)+":"+String(n%60).padStart(2,"0");}
+function recentActivity(d,limit){const rows=[];for(const a of activities(d)){if(a.kind==="tool.updated"||!(a.kind.startsWith("tool.")||a.tone==="tool"))continue;const p=a.payload||{},label=(a.summary||"").trim().replace(/ (started|completed|complete)$/i,"");if(!label)continue;const kind=p.itemType||label.toLowerCase().split(":")[0];let detail=(p.detail||"").trim().replace(/\s+/g," ");const changes=p.data?.item?.changes||[];if(!detail&&changes.length)detail=changes[0].path+(changes.length>1?" +"+(changes.length-1):"");const done=a.kind==="tool.completed";let ix=done?rows.findLastIndex(r=>!r.done&&r.kind===kind&&(!detail||!r.detail||r.detail===detail)):-1;const prior=ix>=0?rows.splice(ix,1)[0]:null;rows.push({label,detail:detail||prior?.detail||"",kind,done});}return rows.slice(-limit);}
 function activities(d){return [...(d?.activities||[])].sort((a,b)=>(a.sequence!=null&&b.sequence!=null?a.sequence-b.sequence:0)||Date.parse(a.createdAt)-Date.parse(b.createdAt)||((a.kind.endsWith(".requested")||a.kind.endsWith(".started"))?0:1)-((b.kind.endsWith(".requested")||b.kind.endsWith(".started"))?0:1));}
-function prompts(d){const m=new Map();for(const a of activities(d)){const p=a.payload||{},id=p.requestId;if(!id)continue;if(a.kind==="approval.requested"||a.kind==="user-input.requested")m.set(id,{kind:a.kind,id,p});if(a.kind==="approval.resolved"||a.kind==="user-input.resolved")m.delete(id);}return [...m.values()];}
+function prompts(d){const m=new Map();for(const a of activities(d)){const p=a.payload||{},id=p.requestId;if(!id)continue;if(a.kind==="approval.requested"||a.kind==="user-input.requested")m.set(id,{kind:a.kind,id,p});if(a.kind==="approval.resolved"||a.kind==="user-input.resolved"||(/provider\.(approval|user-input)\.respond\.failed/.test(a.kind)&&/not found|already resolved|no longer pending|unknown request/i.test(p.detail||"")))m.delete(id);}return [...m.values()];}
 function btn(label,fn,primary=false){const b=el("button",label,"action"+(primary?" primary":""));b.type="button";b.addEventListener("click",fn);return b;}
 function line(text,mark,cls=""){return append(el("div",undefined,"line "+cls),el("span",mark,"mark"),el("span",text));}
-async function perform(action, extra){if(state.promptBusy)return;state.promptBusy=true;const id=state.focused;try{await invoke("dispatch",{threadId:id,action,...extra});state.error="";await poll(true);}catch(e){state.error=String(e);}finally{state.promptBusy=false;render(true);}}
+async function perform(action, extra){if(state.demo){advanceDemo();return;}if(state.promptBusy)return;state.promptBusy=true;const t=active().find(x=>x.id===state.focused);if(!t){state.promptBusy=false;return;}try{await invoke("dispatch",{threadId:t.rawId||t.id,machineId:t.machineId||"local",action,...extra});state.error="";await poll(true);}catch(e){state.error=String(e);}finally{state.promptBusy=false;render(true);}}
 function promptBox(p){
  const box=el("div",undefined,"box prompt");box.append(el("h3",p.kind==="approval.requested"?"NEEDS APPROVAL":"NEEDS INPUT"));
  if(p.kind==="approval.requested"){
@@ -36,42 +42,116 @@ function promptBox(p){
   const buttons=el("div",undefined,"buttons");for(const [label,decision] of [["Allow","accept"],["Allow for session","acceptForSession"],["Deny","decline"],["Cancel","cancel"]])buttons.append(btn(label,()=>perform("approval",{requestId:p.id,decision}),decision==="accept"));box.append(buttons);
  }else{
   const form=el("form");const fields=[];for(const q of p.p.questions||[]){const group=el("fieldset");group.append(el("legend",q.header||q.question||"Question"),el("p",q.question||""));const opts=[];
-   for(const o of q.options||[]){const input=el("input");input.type=q.multiSelect?"checkbox":"radio";input.name=q.id;input.value=o.label;opts.push(input);group.append(append(el("label"),input,el("span",o.label+(o.description?" Â· "+o.description:""))));}
+   for(const o of q.options||[]){const input=el("input");input.type=q.multiSelect?"checkbox":"radio";input.name=q.id;input.value=o.label;opts.push(input);group.append(append(el("label"),input,el("span",o.label+(o.description?" · "+o.description:""))));}
    if(!opts.length){const input=el("input");input.type="text";opts.push(input);group.append(input);}fields.push([q,opts]);form.append(group);
   }
   const submit=btn("Submit",()=>{const answers={};for(const [q,opts] of fields){const v=opts.filter(i=>i.type==="text"||i.checked).map(i=>i.value).filter(Boolean);if(!v.length)return;answers[q.id]=q.multiSelect?v:v[0];}perform("input",{requestId:p.id,answers});},true);form.append(submit);box.append(form);
  }return box;
 }
 function render(force=false){
- const rows=active(),t=rows.find(x=>x.id===state.focused),attention=rows.some(x=>x.hasPendingApprovals||x.hasPendingUserInput),expanded=state.hover||state.force||attention||!state.connected||state.settings;
- root.classList.toggle("attention",attention);body.hidden=!expanded;
+ const rows=active(),t=rows.find(x=>x.id===state.focused),attention=rows.some(x=>x.hasPendingApprovals||x.hasPendingUserInput),expanded=state.hover||state.force||(attention&&prefs.expandOnAttention)||!state.connected||state.settings||!!state.milestone;
+ const attentionKey=rows.filter(x=>x.hasPendingApprovals||x.hasPendingUserInput).map(x=>x.id).join("|");if(attentionKey&&attentionKey!==state.lastAttention&&prefs.soundOnAttention)invoke("attention_sound").catch(()=>{});state.lastAttention=attentionKey;
+ root.classList.toggle("attention",attention&&expanded);root.style.opacity=state.connected&&!rows.length&&!expanded&&!state.hover?"0":"1";body.hidden=!expanded;
  $("status").textContent=!state.connected?"Setup":phase(t||{})||"Idle";
- $("logo").classList.toggle("pulse",["Working","Starting"].includes(phase(t||{})));
- $("clock").textContent=elapsed(t);$("count").textContent=rows.length>1?rows.length:"";
+ const brand=provider(t);if($("logo").dataset.brand!==brand){$("logo").dataset.brand=brand;$("logo").replaceChildren(providerMark(t));} $("logo").classList.toggle("pulse",["Working","Starting"].includes(phase(t||{})));
+ $("clock").textContent=elapsed(t);$("count").textContent=state.demo?"Demo":rows.length>1?rows.length:"";
  const width=expanded?Math.max(470,Math.min(rows.length,3)*152+(Math.min(rows.length,3)-1)*7+32)+28:436;
- const key=JSON.stringify([state.connected,expanded,state.settings,rows,t,state.detail,state.error,state.promptBusy]);
+ const detailKey=state.detail?.activities?.map(x=>[x.id,x.kind,x.summary,x.payload])||[];
+ const key=JSON.stringify([state.connected,expanded,state.settings,rows.map(x=>[x.id,x.title,phase(x),x.branch]),t?.id,detailKey,state.error,state.promptBusy,state.milestone,prefs,state.profiles,state.machineErrors,state.update,state.demo?.step]);
  if(force||key!==state.lastRender){state.lastRender=key;
-  if(!state.connected){if(!content.querySelector("#token")){content.replaceChildren();const token=el("input");token.id="token";token.type="password";token.placeholder="Bearer token (optional)";append(content,el("h2","Connect to T3 Code"),el("p","Start T3 Code on this machine, then connect." ,"subtle"),token,btn("Connect",()=>connect(token.value),true));}}
-  else if(expanded){content.replaceChildren();if(rows.length>1){
-   const groups=new Map();for(const r of rows){const name=state.shell.projects?.find(p=>p.id===r.projectId)?.title||"Project";if(!groups.has(name))groups.set(name,[]);groups.get(name).push(r);}
-   for(const [name,items] of groups){const deck=el("div",undefined,"deck");for(const r of items){const card=el("button",undefined,"card"+(r.id===state.focused?" active":"")+(r.hasPendingApprovals||r.hasPendingUserInput?" needs":""));append(card,el("small",r.modelSelection?.model||"Agent"),el("strong",r.title),el("span",phase(r)+(phase(r)==="Done"?" Â· Dismiss":""),"phase"));card.onclick=()=>{if(phase(r)==="Done"){state.reviewed.add(r.id);updateShell(state.shell);}else{state.focused=r.id;state.detail=null;}render(true);poll(true);};deck.append(card);}append(content,el("h3",name.toUpperCase()),deck);}
+  if(state.settings){if(!content.querySelector("#settings-panel")||force){content.replaceChildren(settingsView());}}
+  else if(!state.connected){if(!content.querySelector("#token")){content.replaceChildren();const token=el("input");token.id="token";token.type="password";token.placeholder="Bearer token (optional)";append(content,el("h2","Connect to T3 Code"),el("p","Start T3 Code on this machine, then connect." ,"subtle"),token,btn("Connect",()=>connect(token.value),true),btn("Quick start",startDemo),btn("Settings",()=>showSettings()));}}
+  else if(expanded){content.replaceChildren();if(state.milestone){const banner=el("div",undefined,"box milestone");append(banner,el("h2",state.milestone.title),el("p",state.milestone.subtitle,"subtle"));if(state.milestone.title==="Branch merged"&&prefs.confetti){const c=el("div",undefined,"confetti");for(let n=0;n<20;n++){const p=el("i");p.style.left=(n*19%100)+"%";p.style.background=["#30d158","#0a84ff","#ff9f0a","#bf5af2"][n%4];p.style.animationDelay=(n%5)*.07+"s";c.append(p);}banner.append(c);}content.append(banner);}if(rows.length>1){
+   const groups=new Map();for(const r of rows){const name=(r.machineLabel||"Local")+" / "+(state.shell.projects?.find(p=>p.id===r.projectId)?.title||"Project");if(!groups.has(name))groups.set(name,[]);groups.get(name).push(r);}
+   for(const [name,items] of groups){const deck=el("div",undefined,"deck");for(const r of items){const card=el("button",undefined,"card"+(r.id===state.focused?" active":"")+(r.hasPendingApprovals||r.hasPendingUserInput?" needs":""));append(card,append(el("div",undefined,"row"),providerMark(r,11),el("small",r.modelSelection?.model||"Agent")),el("strong",r.title),el("span",phase(r)+(phase(r)==="Done"?" · Dismiss":""),"phase"));card.onclick=()=>{if(phase(r)==="Done"){state.reviewed.add(r.id);updateShell(state.shell);}else{state.focused=r.id;state.detail=null;}render(true);poll(true);};deck.append(card);}append(content,el("h3",name.toUpperCase()),deck);}
   }
-  if(t){append(content,el("h2",t.title),append(el("div",undefined,"row spread"),el("span",t.modelSelection?.model||"Agent","subtle"),el("span",t.branch||"","subtle")),el("div",(state.descriptor?.label||"Local")+" Â· Windows","subtle"));
-   const all=activities(state.detail),tools=all.filter(a=>a.kind.startsWith("tool.")||a.kind.includes("file")).slice(-5).reverse();
-   if(tools.length){content.append(el("h3","ACTIVITY"));for(const a of tools)content.append(line(a.summary,a.kind.endsWith(".completed")?"âœ“":"â€¢",a.kind.endsWith(".completed")?"done":""));}
+  if(t){const header=el("div",undefined,"thread-header");append(header,append(el("div",undefined,"row spread"),el("h3","T3NOTCH"),el("span",phase(t),"phase-chip")),el("h2",t.title),append(el("div",undefined,"row"),providerMark(t,11),el("span",t.modelSelection?.model||"Agent","model-name"),el("span","|","subtle"),el("span",(t.machineLabel||state.descriptor?.label||"Local")+" · "+(t.machinePlatform||"Windows"),"subtle")),el("div",("Working since "+(t.latestTurn?.startedAt?new Date(t.latestTurn.startedAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}):"")+" · "+elapsed(t)+(t.branch?" | "+t.branch:"")),"subtle"));content.append(header);
+   const all=activities(state.detail),tools=recentActivity(state.detail,prefs.activityRows);
+   if(tools.length){content.append(el("h3","ACTIVITY"));for(const a of tools)content.append(line(a.label+(a.detail?"  "+a.detail:""),a.done?"\u2713":"\u25cb",a.done?"done":"inProgress"));}
+   const ctx=all.filter(a=>a.kind==="context-window.updated").at(-1)?.payload;if(ctx&&Number.isFinite(ctx.usedTokens)){const row=el("div",undefined,"row spread");row.append(el("span","Context","subtle"),el("span",Math.round(ctx.usedTokens/1000)+"k"+(ctx.maxTokens?" / "+Math.round(ctx.maxTokens/1000)+"k":"")+(ctx.toolUses!=null?" · "+ctx.toolUses+" tools":""),"subtle"));content.append(row);}
    const plan=all.filter(a=>a.kind==="turn.plan.updated"&&(!t.latestTurn?.turnId||a.turnId===t.latestTurn.turnId)).at(-1)?.payload?.plan||[];
-   if(plan.length){content.append(el("h3","TASKS"));for(const p of plan.slice(0,8))content.append(line(p.step,p.status==="completed"?"âœ“":p.status==="inProgress"?"â—‰":"â—‹",p.status==="completed"?"done":p.status));}
+   if(plan.length){content.append(el("h3","TASKS"));for(const p of plan.slice(0,prefs.taskRows))content.append(line(p.step,p.status==="completed"?"✓":p.status==="inProgress"?"◉":"○",p.status==="completed"?"done":p.status));}
+   if(plan.length>prefs.taskRows)content.append(el("div","+"+(plan.length-prefs.taskRows)+" more","subtle"));
    const pending=prompts(state.detail);if(pending.length)content.append(promptBox(pending[0]));
-   const actions=el("div",undefined,"buttons");if(phase(t)==="Done")actions.append(btn("Dismiss",()=>{state.reviewed.add(t.id);updateShell(state.shell);render(true);}));else actions.append(btn("Interrupt",()=>{if(confirm("Interrupt this turn?"))perform("interrupt",{turnId:t.latestTurn?.turnId});}));content.append(actions);
+   const actions=el("div",undefined,"buttons");if(phase(t)==="Done")actions.append(btn("Dismiss",()=>{state.reviewed.add(t.id);updateShell(state.shell);render(true);}));if(!state.demo)actions.append(btn("Open in T3 Code",async()=>{try{await invoke("open_thread",{machineId:t.machineId||"local",threadId:t.rawId||t.id,desktop:prefs.openInDesktopApp});if(phase(t)==="Done"){state.reviewed.add(t.id);updateShell(state.shell);render(true);}}catch(e){state.error=String(e);render(true);}}));if(phase(t)!=="Done")actions.append(btn("Interrupt",()=>{if(confirm("Interrupt this turn?"))perform("interrupt",{turnId:t.latestTurn?.turnId});}));content.append(actions);
   }else content.append(el("p","No agents running yet.","subtle"));
+   if(state.demo)content.append(el("p","Quick start: "+state.demo.caption,"subtle"),btn("End walkthrough",endDemo));else content.append(btn("Settings",()=>showSettings()));
   } else content.replaceChildren();
   $("error").textContent=state.error;
  }
  root.style.width=width+"px"; layout(width,expanded);
 }
 let lastSize="";
-function layout(w,expanded){const h=expanded?Math.min(860,32+body.scrollHeight):32;const key=w+":"+h;if(key===lastSize)return;lastSize=key;const r=expanded?26:14;const top=14;$("shape").setAttribute("viewBox","0 0 "+w+" "+h);const b=Math.min(r,h-top);$("silhouette").setAttribute("d",`M0 0 Q${top} 0 ${top} ${top} V${h-b} Q${top} ${h} ${top+b} ${h} H${w-top-b} Q${w-top} ${h} ${w-top} ${h-b} V${top} Q${w-top} 0 ${w} 0 Z`);invoke("fit",{width:w,height:h}).catch(e=>console.error(e));}
-async function connect(token){if(state.busy)return;state.busy=true;try{const data=await invoke("connect",{token:token||null});state.connected=true;state.descriptor=data.descriptor;state.error="";updateShell(data.shell);}catch(e){state.error=String(e);}finally{state.busy=false;render(true);}if(state.connected)poll(true);}
-async function poll(force=false){if(state.busy||!state.connected)return;state.busy=true;try{updateShell(await invoke("shell"));const id=state.focused;if(id){const d=await invoke("detail",{threadId:id});if(state.focused===id)state.detail=d.thread;}state.error="";}catch(e){state.error=String(e);if(state.error.includes("401")||state.error.includes("403"))state.connected=false;}finally{state.busy=false;render(force);}}
-root.addEventListener("mouseenter",()=>{state.hover=true;render();});root.addEventListener("mouseleave",()=>{state.hover=false;render();});$("strip").addEventListener("click",()=>{state.force=!state.force;render();});
-async function loop(){await poll();setTimeout(loop,active().length?800:3000);}render(true);connect();loop();setInterval(()=>{$("clock").textContent=elapsed(active().find(t=>t.id===state.focused));},1000);
+function layout(w,expanded){const h=expanded?Math.min(860,32+body.scrollHeight):32;const key=w+":"+h+":"+prefs.displayName;if(key===lastSize)return;lastSize=key;const r=expanded?26:14;const top=14;$("shape").setAttribute("viewBox","0 0 "+w+" "+h);const b=Math.min(r,h-top);$("silhouette").setAttribute("d",`M0 0 Q${top} 0 ${top} ${top} V${h-b} Q${top} ${h} ${top+b} ${h} H${w-top-b} Q${w-top} ${h} ${w-top} ${h-b} V${top} Q${w-top} 0 ${w} 0 Z`);invoke("fit",{width:w,height:h,display:prefs.displayName||null}).catch(e=>console.error(e));}
+function savePref(key,value){prefs[key]=value;if(key==="watchMerges"||key==="askForgeForMerges")invoke("reset_merge_watch").catch(()=>{});try{localStorage.setItem("settings",JSON.stringify(prefs));}catch{};lastSize="";render(true);}
+function toggle(label,key){const row=el("label",undefined,"setting");const input=el("input");input.type="checkbox";input.checked=!!prefs[key];input.onchange=()=>savePref(key,input.checked);return append(row,el("span",label),input);}
+function rowsControl(label,key){const row=el("label",undefined,"setting");const input=el("select");for(let n=3;n<=8;n++){const o=el("option",n);o.value=n;input.append(o);}input.value=prefs[key];input.onchange=()=>savePref(key,Number(input.value));return append(row,el("span",label),input);}
+async function showSettings(){state.settings=true;state.force=true;try{const [profiles,displays,startup]=await Promise.all([invoke("machines"),invoke("displays"),invoke("autostart",{enabled:null})]);Object.assign(state,{profiles,displays,startup});}catch(e){state.error=String(e);}render(true);}
+function updateMessage(){const u=state.update;return ({unchecked:"Not checked yet",checking:"Checking for updates...",downloading:"Downloading signed update...",available:"Version "+u.version+" is available",ready:"Version "+u.version+" is ready to install","up-to-date":"You are up to date",error:u.error})[u.status]||u.status;}
+function updateButtons(){const u=state.update;const b=[btn("Check now",()=>checkUpdates(false))];if(u.status==="available")b.push(btn("Download",downloadUpdate,true));if(u.status==="ready")b.push(btn("Install and relaunch",async()=>{if(!confirm("Install the signed update and relaunch T3Notch?"))return;try{await invoke("install_update");}catch(e){state.update={status:"error",error:String(e)};render(true);}},true));if(u.notes)b.push(btn("What's new",()=>{const p=el("p",u.notes,"subtle");content.append(p);lastSize="";render();}));return b;}
+async function checkUpdates(auto){if(state.updateBusy)return;state.updateBusy=true;state.update={status:"checking"};render(true);try{state.update=await invoke("check_updates",{prerelease:prefs.includePrereleases});}catch(e){state.update={status:"error",error:String(e)};}finally{state.updateBusy=false;render(true);}if(state.update.status==="available"&&auto&&prefs.automaticDownload)await downloadUpdate();}
+async function downloadUpdate(){if(state.updateBusy)return;state.updateBusy=true;state.update={...state.update,status:"downloading"};render(true);try{state.update={...state.update,...await invoke("download_update")};}catch(e){state.update={status:"error",error:String(e)};}finally{state.updateBusy=false;render(true);}}
+function settingsView(){
+ const view=el("div");view.id="settings-panel";
+ append(view,append(el("div",undefined,"row spread"),el("h2","Settings"),btn("Done",()=>{state.settings=false;state.force=false;render(true);})));
+ const section=(title,...items)=>append(view,append(el("div",undefined,"box settings-section"),el("h3",title),...items));
+ section("ATTENTION",toggle("Open on questions","expandOnAttention"),toggle("Play a sound","soundOnAttention"),toggle("Keep finished agents pinned","keepFinishedUntilReviewed"));
+ section("MILESTONES",toggle("Celebrate tasks and merges","celebrateMilestones"),toggle("Confetti on merges","confetti"),toggle("Watch branches for merges","watchMerges"),toggle("Ask GitHub about pull requests","askForgeForMerges"),btn("Preview task completion",()=>{celebrate("Plan complete","Preview");state.settings=false;render(true);}),btn("Preview merge",()=>{celebrate("Branch merged","Preview");state.settings=false;render(true);}));
+ const display=el("select");for(const n of ["",...state.displays]){const o=el("option",n||"Default");o.value=n;display.append(o);}display.value=prefs.displayName;display.onchange=()=>savePref("displayName",display.value);
+ const startup=el("input");startup.type="checkbox";startup.checked=state.startup;startup.onchange=async()=>{try{state.startup=await invoke("autostart",{enabled:startup.checked});}catch(e){state.error=String(e);}render(true);};
+ section("DISPLAY",rowsControl("Activity rows","activityRows"),rowsControl("Task rows","taskRows"),append(el("label",undefined,"setting"),el("span","Display"),display),append(el("label",undefined,"setting"),el("span","Launch at login"),startup),toggle("Open in the T3 Code app","openInDesktopApp"));
+ const machineRows=[];for(const m of state.profiles){const r=el("div",undefined,"box");const enabled=el("input");enabled.type="checkbox";enabled.checked=m.enabled;enabled.onchange=async()=>{try{await invoke("machine_change",{id:m.id,enabled:enabled.checked,remove:false});state.profiles=await invoke("machines");}catch(e){state.error=String(e);}render(true);poll(true);};append(r,append(el("label",undefined,"setting"),el("span",m.label),enabled),el("span",m.endpoint,"subtle"),btn("Remove",async()=>{if(!confirm("Remove this machine?"))return;try{await invoke("machine_change",{id:m.id,enabled:null,remove:true});state.profiles=await invoke("machines");}catch(e){state.error=String(e);}render(true);poll(true);}));machineRows.push(r);}
+ const link=el("input");link.type="password";link.placeholder="Pairing link or backend URL";const code=el("input");code.type="password";code.placeholder="Pairing code (advanced)";const insecure=el("input");insecure.type="checkbox";const pair=btn("Add machine",async()=>{pair.disabled=true;try{await invoke("pair_machine",{link:link.value,code:code.value||null,insecure:insecure.checked});link.value="";code.value="";state.profiles=await invoke("machines");state.error="";}catch(e){state.error=String(e);}finally{pair.disabled=false;render(true);poll(true);}},true);
+ section("MACHINES",el("p",state.localConnected?"Local · Connected":"Local · Not connected","subtle"),...machineRows,link,code,append(el("label"),insecure,el("span","Allow unencrypted HTTP for this machine")),pair,...state.machineErrors.map(e=>el("p",e,"subtle")));
+ section("UPDATES",toggle("Check automatically","automaticUpdates"),toggle("Download in the background","automaticDownload"),toggle("Include pre-releases","includePrereleases"),el("p",updateMessage(),"subtle"),...updateButtons());
+ section("PREFERENCES",btn("Quick start",startDemo),btn("Reset to defaults",()=>{prefs={...defaults};localStorage.removeItem("settings");render(true);}),el("span","T3Notch for Windows · Development build","subtle"));
+ return view;
+}
+function startDemo(){if(state.demo||state.busy){state.error="Connection check is running; try again.";render(true);return;}state.demo={step:0,old:{shell:state.shell,detail:state.detail,focused:state.focused,connected:state.connected,seenActive:state.seenActive,completed:state.completed,reviewed:state.reviewed},started:new Date().toISOString()};state.settings=false;state.connected=true;state.force=true;state.seenActive=new Set();state.completed=new Set();state.reviewed=new Set();demoFrame();}
+function demoFrame(){const d=state.demo;if(!d)return;const id="demo:agent",turn="demo-turn",steps=[{step:"Inspect the project",status:"completed"},{step:"Build the change",status:d.step>1?"completed":"inProgress"},{step:"Verify the result",status:d.step>1?"completed":"pending"}];const t={id,rawId:"agent",machineId:"demo",projectId:"demo:project",machineLabel:"Demo machine",machinePlatform:"Windows",title:"Build a feature",modelSelection:{provider:"codex",model:"Codex"},latestTurn:{turnId:turn,state:d.step>1?"completed":"running",startedAt:d.started,completedAt:d.step>1?new Date().toISOString():null},branch:"feature/demo",hasPendingUserInput:d.step===1};state.shell={projects:[{id:"demo:project",title:"Demo project"}],threads:[t]};state.focused=id;if(d.step>1){state.completed.add(id);state.seenActive.delete(id);}state.detail={id,activities:[{id:"a",kind:"tool.started",summary:"Read project started",tone:"tool",sequence:1,payload:{itemType:"file_change",detail:"README.md"}},{id:"b",kind:"tool.completed",summary:"Read project completed",tone:"tool",sequence:2,payload:{itemType:"file_change",detail:"README.md"}},{id:"c",kind:"turn.plan.updated",turnId:turn,sequence:3,payload:{plan:steps}}]};if(d.step===1)state.detail.activities.push({id:"d",kind:"user-input.requested",sequence:4,payload:{requestId:"demo-question",questions:[{id:"choice",header:"Choose an approach",question:"How should the demo continue?",options:[{label:"Continue",description:"Complete the plan"},{label:"Review",description:"Review the result"}]}]}});d.caption=["Hover to see what the agent is doing.","Answer the question directly in the notch.","The completed plan stays available for review."][Math.min(d.step,2)];render(true);if(d.step===0)setTimeout(()=>{if(state.demo===d&&d.step===0)advanceDemo();},2500);}
+function advanceDemo(){if(!state.demo)return;state.demo.step++;demoFrame();if(state.demo.step===2)celebrate("Plan complete","Demo");render(true);}
+function endDemo(){const d=state.demo;if(!d)return;Object.assign(state,d.old);state.demo=null;state.force=false;state.milestone=null;state.error="";try{localStorage.setItem("quick-start-seen","1");}catch{}render(true);poll(true);}
+function combine(machines){
+ const result={threads:[],projects:[]};const seen=new Set();
+ for(const m of machines.filter(x=>x.shell)){
+  const environment=m.descriptor?.environmentId||m.id;if(seen.has(environment))continue;seen.add(environment);
+  const prefix=m.id+":";
+  const label=m.descriptor?.label||m.id;
+  const platform=[m.descriptor?.platform?.os,m.descriptor?.platform?.arch].filter(Boolean).join(" · ");
+  for(const p of m.shell.projects||[])result.projects.push({...p,id:prefix+p.id});
+  for(const t of m.shell.threads||[])result.threads.push({...t,id:prefix+t.id,rawId:t.id,projectId:prefix+t.projectId,machineId:m.id,machineLabel:label,machinePlatform:platform});
+ }
+ return result;
+}
+let nextLocalAttempt=0;
+async function connect(token){
+ if(state.demo||state.busy)return;state.busy=true;
+ try{const data=await invoke("connect",{token:token||null});state.localConnected=true;state.connected=true;state.descriptor=data.descriptor;state.localError="";}
+ catch(e){state.localError=String(e);if(!state.connected)state.error=state.localError;}
+ finally{state.busy=false;nextLocalAttempt=Date.now()+10000;render(true);}
+ await poll(true);
+}
+async function poll(force=false){
+ if(state.demo||state.busy)return;state.busy=true;
+ try{
+  const data=await invoke("world");const ms=data.machines||[];
+  state.localConnected=ms.some(m=>m.id==="local"&&m.shell);
+  state.connected=ms.some(m=>m.shell);
+  state.machineErrors=ms.filter(m=>m.error).map(m=>(m.descriptor?.label||m.id)+": "+m.error);
+  state.error=data.vaultError||(!state.connected?(state.machineErrors[0]||state.localError):"");
+  const result=combine(ms);updateShell(result);
+  const t=active().find(x=>x.id===state.focused);
+  if(t){const d=await invoke("detail",{threadId:t.rawId,machineId:t.machineId});if(state.focused===t.id){
+   state.detail={...d.thread,id:t.id};
+   const plan=activities(state.detail).filter(a=>a.kind==="turn.plan.updated").at(-1)?.payload?.plan||[];
+   const k=t.id+":"+JSON.stringify(plan);
+   if(prefs.celebrateMilestones&&plan.length&&plan.every(p=>p.status==="completed")&&state.lastPlan&&state.lastPlan.id===t.id&&!state.lastPlan.done&&state.lastPlan.key!==k)celebrate("Plan complete",t.title);
+   state.lastPlan={id:t.id,key:k,done:plan.length>0&&plan.every(p=>p.status==="completed")};
+  }}
+ }catch(e){state.error=String(e);}finally{state.busy=false;render(force);}
+}
+root.addEventListener("mouseenter",()=>{state.hover=true;render();});root.addEventListener("mouseleave",()=>{state.hover=false;render();});
+let cursorBusy=false;setInterval(async()=>{if(cursorBusy)return;cursorBusy=true;try{const hover=await invoke("cursor_near",{expanded:!body.hidden});if(hover!==state.hover){state.hover=hover;render();}}catch{}finally{cursorBusy=false;}},100);$("strip").addEventListener("click",()=>{state.force=!state.force;render();});
+let mergeBusy=false;setInterval(async()=>{if(state.demo||mergeBusy||!prefs.watchMerges||!prefs.celebrateMilestones)return;mergeBusy=true;try{const targets=active().filter(t=>t.machineId==="local"&&t.branch&&t.worktreePath).map(t=>({id:t.id,branch:t.branch,root:t.worktreePath}));const events=await invoke("watch_merges",{targets,forge:prefs.askForgeForMerges});if(events.length){celebrate("Branch merged",events[0].branch+" → "+events[0].base);render(true);}}catch{}finally{mergeBusy=false;}},15000);
+setTimeout(()=>{if(prefs.automaticUpdates)checkUpdates(true);},15000);setInterval(()=>{if(prefs.automaticUpdates)checkUpdates(true);},21600000);
+async function loop(){if(!state.demo&&!state.settings&&!state.localConnected&&Date.now()>nextLocalAttempt){await connect();}else await poll();setTimeout(loop,active().length?800:3000);}window.__TAURI__.event.listen("open-settings",showSettings).catch(()=>{});render(true);loop();setInterval(()=>{$("clock").textContent=elapsed(active().find(t=>t.id===state.focused));},1000);
