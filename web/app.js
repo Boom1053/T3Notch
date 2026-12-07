@@ -25,7 +25,9 @@ function normalizeDetail(d,t){
  const pending=new Map((projection.runtimeRequests||[]).filter(r=>r.status==="pending").map(r=>[r.id,r]));
  const labels={command_execution:"Command",file_change:"File change",file_search:"File search",web_search:"Web search",dynamic_tool:"Tool",subagent:"Subagent"};
  for(const item of rows){
-  if(!item||item.runId!==runId)continue;
+  if(!item)continue;
+  const pendingItem=(item.type==="approval_request"||item.type==="user_input_request")&&pending.has(item.requestId);
+  if(item.runId!==runId&&!pendingItem)continue;
   const base={id:item.id,sequence:item.ordinal,createdAt:item.updatedAt,turnId:item.runId};
   if(labels[item.type]){
    const terminal=["completed","failed","cancelled","interrupted"].includes(item.status);
@@ -92,26 +94,57 @@ function contextGauge(ctx){
  node.title=ctx.usedTokens+" used tokens"+(ctx.maxTokens?" / "+ctx.maxTokens:"");
  return append(node,ring,el("span",value===null?String(ctx.usedTokens):Math.round(value)+"%"));
 }
-async function perform(action, extra){if(state.demo){advanceDemo();return;}if(state.promptBusy)return;state.promptBusy=true;const t=active().find(x=>x.id===state.focused);if(!t){state.promptBusy=false;return;}try{await invoke("dispatch",{threadId:t.rawId||t.id,machineId:t.machineId||"local",protocolV2:!!t.protocolV2,action,...extra});state.error="";await poll(true);}catch(e){state.error=String(e);}finally{state.promptBusy=false;render(true);}}
-const promptDrafts=new Map();
+async function perform(action,extra,targetId=state.focused){if(state.demo){advanceDemo();return true;}if(state.promptBusy)return false;const t=active().find(x=>x.id===targetId);if(!t||t.stale)return false;state.promptBusy=true;render(true);let ok=false;try{await invoke("dispatch",{threadId:t.rawId||t.id,machineId:t.machineId||"local",protocolV2:!!t.protocolV2,action,...extra});state.error="";ok=true;await poll(true);}catch(e){state.error=String(e);}finally{state.promptBusy=false;render(true);}return ok;}
+const promptDrafts=new Map(),answeredSlides=new Set();
 let promptSelection="";
+function promptSlides(pending,threadId){
+ return pending.flatMap(p=>{
+  const key=JSON.stringify([threadId,p.id]);
+  if(p.kind==="approval.requested"||p.p.externalOnly||!p.p.questions?.length)return [{p,key,id:key}];
+  return p.p.questions.map(q=>({p,q,key,id:JSON.stringify([threadId,p.id,q.id])}));
+ });
+}
+function questionAnswer(q,values){
+ const v=[...new Set(values.filter(x=>typeof x==="string"&&x.trim()).map(x=>x.trim()))];
+ if(!v.length)return q.required===false?{valid:true,value:q.multiSelect?[]:""}:{valid:false};
+ if(q.multiSelect&&v.length<(q.minSelections||1))return {valid:false};
+ return {valid:true,value:q.multiSelect?v:v.at(-1)};
+}
 function promptCarousel(pending){
- const wrap=el("div",undefined,"prompt-carousel");
- const t=active().find(x=>x.id===state.focused),key=p=>JSON.stringify([t?.id,p.id]);
- let index=pending.findIndex(p=>key(p)===promptSelection);if(index<0)index=0;
- const p=pending[index],nav=el("div",undefined,"row spread prompt-navigation");
- const dots=el("div",undefined,"prompt-dots");
- pending.forEach((item,i)=>{const b=btn("",()=>{promptSelection=key(item);render(true);});b.className="prompt-dot"+(i===index?" selected":"");b.title="Request "+(i+1);b.setAttribute("aria-label",b.title);dots.append(b);});
- append(nav,el("span",(index+1)+" of "+pending.length,"subtle"),dots);
- if(pending.length>1)append(wrap,nav);
- wrap.append(promptBox(p,key(p)));
- return wrap;
+ const wrap=el("div",undefined,"prompt-carousel"),t=active().find(x=>x.id===state.focused),slides=promptSlides(pending,t?.id);
+ let index=slides.findIndex(s=>s.id===promptSelection);if(index<0)index=slides.findIndex(s=>!answeredSlides.has(s.id));if(index<0)index=0;
+ const slide=slides[index],nav=el("div",undefined,"row spread prompt-navigation"),dots=el("div",undefined,"prompt-dots");
+ slides.forEach((item,i)=>{const b=btn("",()=>{promptSelection=item.id;render(true);});b.className="prompt-dot"+(i===index?" selected":"");b.title="Request "+(i+1);b.setAttribute("aria-label",b.title);dots.append(b);});
+ append(nav,el("span",(index+1)+" of "+slides.length,"subtle"),dots,index>0?btn("Back",()=>{promptSelection=slides[index-1].id;render(true);}):null);
+ if(slides.length>1)wrap.append(nav);
+ if(!slide.q){wrap.append(promptBox(slide.p,slide.key));return wrap;}
+ const q=slide.q,draft=promptDrafts.get(slide.key)||Object.create(null),box=el("div",undefined,"box prompt slide-enter");
+ addQuestion(box,slide,q,draft,slides,index);
+ wrap.append(box);return wrap;
+}
+function addQuestion(box,slide,q,draft,slides,index){
+ append(box,el("h3",q.header||"NEEDS INPUT"),el("p",q.question||""));
+ const fields=[],saved=draft[q.id]??q.initialAnswer;
+ for(const o of q.options||[]){
+  const input=el("input");input.type=q.multiSelect?"checkbox":"radio";input.name="answer";input.value=o.value??o.label;
+  input.checked=Array.isArray(saved)?saved.includes(input.value):saved===input.value;fields.push(input);
+  const label=el("label",undefined,"question-option");append(label,input,append(el("div"),el("strong",o.label),o.description?el("p",o.description,"subtle"):null));box.append(label);
+ }
+ if(!fields.length||q.allowCustomAnswer){const input=el("input");input.type="text";input.placeholder="Your answer";if(typeof saved==="string"&&!fields.some(f=>f.value===saved))input.value=saved;fields.push(input);box.append(input);}
+ const read=()=>questionAnswer(q,fields.filter(f=>f.type==="text"||f.checked).map(f=>f.value));
+ const remember=()=>{const result=read();if(result.valid){draft[q.id]=result.value;promptDrafts.set(slide.key,draft);}};
+ for(const f of fields){f.addEventListener("input",remember);f.addEventListener("change",remember);}
+ const advance=btn("Continue",async()=>{const result=read();if(!result.valid){error.textContent="Choose an answer before continuing.";return;}draft[q.id]=result.value;promptDrafts.set(slide.key,draft);answeredSlides.add(slide.id);
+  const all=(slide.p.p.questions||[]).every(question=>Object.hasOwn(draft,question.id)&&answeredSlides.has(JSON.stringify([JSON.parse(slide.key)[0],slide.p.id,question.id])));
+  if(all){const answers=Object.fromEntries(slide.p.p.questions.map(question=>[question.id,draft[question.id]]));if(await perform("input",{requestId:slide.p.id,answers},JSON.parse(slide.key)[0])){promptDrafts.delete(slide.key);for(const s of slides.filter(s=>s.key===slide.key))answeredSlides.delete(s.id);promptSelection="";}else{answeredSlides.delete(slide.id);}}
+  else{const next=slides.find(s=>s.key===slide.key&&!answeredSlides.has(s.id));promptSelection=next?.id||slides[index+1]?.id||"";render(true);}
+ },true);advance.disabled=state.promptBusy;const error=el("p","","subtle");append(box,error,advance);
 }
 function promptBox(p,draftKey=""){
  const box=el("div",undefined,"box prompt");box.append(el("h3",p.kind==="approval.requested"?"NEEDS APPROVAL":"NEEDS INPUT"));if(p.p.externalOnly){box.append(el("p","This request must be answered in T3 Code."));return box;}const draft=promptDrafts.get(draftKey)||{};
  if(p.kind==="approval.requested"){
   box.append(el("p",p.p.detail||p.p.requestKind||"Approval requested"));
-  const buttons=el("div",undefined,"buttons");for(const [label,decision] of (p.p.options?.length?p.p.options.map(o=>[o.label,o.decision]):[["Allow","accept"],["Allow for session","acceptForSession"],["Deny","decline"],["Cancel","cancel"]]))buttons.append(btn(label,()=>perform("approval",{requestId:p.id,decision}),decision==="accept"));box.append(buttons);
+  const buttons=el("div",undefined,"buttons");for(const [label,decision] of (p.p.options?.length?p.p.options.map(o=>[o.label,o.decision]):[["Allow","accept"],["Allow for session","acceptForSession"],["Deny","decline"],["Cancel","cancel"]])){const b=btn(label,()=>perform("approval",{requestId:p.id,decision},draftKey?JSON.parse(draftKey)[0]:state.focused),decision==="accept");b.disabled=state.promptBusy;buttons.append(b);}box.append(buttons);
  }else{
   const form=el("form");const fields=[];for(const q of p.p.questions||[]){const group=el("fieldset");group.append(el("legend",q.header||q.question||"Question"),el("p",q.question||""));const opts=[];
    for(const o of q.options||[]){const input=el("input");input.type=q.multiSelect?"checkbox":"radio";input.name=q.id;input.value=o.value??o.label;input.checked=Array.isArray(draft[q.id])?draft[q.id].includes(input.value):draft[q.id]===input.value;opts.push(input);group.append(append(el("label"),input,el("span",o.label+(o.description?" · "+o.description:""))));}
@@ -122,7 +155,7 @@ function promptBox(p,draftKey=""){
 }
 function render(force=false){
  const rows=active(),t=rows.find(x=>x.id===state.focused),attention=rows.some(x=>x.hasPendingApprovals||x.hasPendingUserInput),expanded=state.hover||state.force||(attention&&prefs.expandOnAttention)||!state.connected||state.settings||!!state.milestone;
- const attentionKey=rows.filter(x=>x.hasPendingApprovals||x.hasPendingUserInput).map(x=>x.id).join("|");if(attentionKey&&attentionKey!==state.lastAttention&&prefs.soundOnAttention)invoke("attention_sound").catch(()=>{});state.lastAttention=attentionKey;
+ const attentionKey=rows.filter(x=>x.hasPendingApprovals||x.hasPendingUserInput).map(x=>x.id+":"+(x.pendingRuntimeRequest?.id||x.latestTurn?.turnId||"")).join("|");if(attentionKey&&attentionKey!==state.lastAttention&&prefs.soundOnAttention)invoke("attention_sound").catch(()=>{});state.lastAttention=attentionKey;
  root.classList.toggle("attention",attention&&expanded);root.classList.toggle("expanded",expanded);root.style.opacity=state.connected&&!rows.length&&!expanded&&!state.hover?"0":"1";body.hidden=!expanded;
  $("status").textContent=!state.connected?"Setup":phase(t||{})||"Idle";
  const brand=provider(t);if($("logo").dataset.brand!==brand){$("logo").dataset.brand=brand;$("logo").replaceChildren(providerMark(t));} $("logo").classList.toggle("pulse",["Working","Starting"].includes(phase(t||{})));
@@ -132,7 +165,7 @@ function render(force=false){
  const key=JSON.stringify([state.connected,expanded,state.settings,rows.map(x=>[x.id,x.title,phase(x),x.branch,x.latestTurn?.turnId]),t?.id,detailKey,state.error,state.promptBusy,state.milestone,prefs,state.profiles,state.machineErrors,state.update,state.demo?.step]);
  if(force||key!==state.lastRender){state.lastRender=key;
   if(state.settings){if(!content.querySelector("#settings-panel")||force){content.replaceChildren(settingsView());}}
-  else if(!state.connected){if(!content.querySelector("#token")){content.replaceChildren();const token=el("input");token.id="token";token.type="password";token.placeholder="Bearer token (optional)";const copy=btn("Copy command",async()=>{try{await navigator.clipboard.writeText("t3 auth session issue --token-only");copy.textContent="Copied";}catch{state.error="Run t3 auth session issue --token-only in your terminal.";render(true);}});append(content,el("h2","Connect to T3 Code"),el("p","Start T3 Code on this machine, then connect. You can also paste a bearer token." ,"subtle"),token,append(el("div",undefined,"buttons"),btn("Connect",()=>connect(token.value),true),copy),append(el("div",undefined,"buttons"),btn("Quick start",startDemo),btn("Settings",()=>showSettings())));}}
+  else if(!state.connected){if(!content.querySelector("#token")){content.replaceChildren();const token=el("input");token.id="token";token.type="password";token.placeholder="Bearer token (optional)";const copy=btn("Copy command",async()=>{try{await navigator.clipboard.writeText("t3 auth session issue --token-only");copy.textContent="Copied";}catch{state.error="Run t3 auth session issue --token-only in your terminal.";render(true);}});append(content,el("h2","Connect to T3 Code"),el("p","Start T3 Code on this machine, then connect. You can also paste a bearer token." ,"subtle"),token,append(el("div",undefined,"buttons"),btn("Connect",()=>connect(token.value),true),copy),append(el("div",undefined,"buttons"),btn("Quick start",openWalkthrough),btn("Settings",openSettings)));}}
   else if(expanded){content.replaceChildren();if(state.milestone){const banner=el("div",undefined,"box milestone");append(banner,el("h2",state.milestone.title),el("p",state.milestone.subtitle,"subtle"));if(state.milestone.title==="Branch merged"&&prefs.confetti){const c=el("div",undefined,"confetti");for(let n=0;n<20;n++){const p=el("i");p.style.left=(n*19%100)+"%";p.style.background=["#30d158","#0a84ff","#ff9f0a","#bf5af2"][n%4];p.style.animationDelay=(n%5)*.07+"s";c.append(p);}banner.append(c);}content.append(banner);}if(rows.length>1){
    const groups=new Map();for(const r of rows){const name=(r.machineLabel||"Local")+" / "+(state.shell.projects?.find(p=>p.id===r.projectId)?.title||"Project");if(!groups.has(name))groups.set(name,[]);groups.get(name).push(r);}
    for(const [name,items] of groups){const deck=el("div",undefined,"deck");for(const r of items){const card=el("button",undefined,"card"+(r.id===state.focused?" active":"")+(r.hasPendingApprovals||r.hasPendingUserInput?" needs":""));append(card,append(el("div",undefined,"row"),providerMark(r,11),el("small",r.modelSelection?.model||"Agent")),el("strong",r.title),el("span",phase(r)+(phase(r)==="Done"?" · Dismiss":""),"phase"));card.onclick=()=>{if(phase(r)==="Done"){markReviewed(r);updateShell(state.shell);}else{state.focused=r.id;state.detail=null;if(state.demo?.step===3){state.demo.switched=true;state.demo.caption="That is the switch. The notch follows the selected agent.";state.detail={id:r.id,activities:[]};}}render(true);poll(true);};deck.append(card);}append(content,el("h3",name.toUpperCase()),deck);}
@@ -144,14 +177,14 @@ function render(force=false){
    const plan=all.filter(a=>a.kind==="turn.plan.updated"&&(!t.latestTurn?.turnId||a.turnId===t.latestTurn.turnId)).at(-1)?.payload?.plan||[];
    if(plan.length){const tasks=el("div",undefined,"task-list");append(tasks,el("h3","TASKS"),...plan.slice(0,prefs.taskRows).map(p=>taskRow(p,t)));content.append(tasks);}
    if(plan.length>prefs.taskRows)content.append(el("div","+"+(plan.length-prefs.taskRows)+" more","subtle"));
-   const pending=prompts(state.detail);if(pending.length)content.append(promptCarousel(pending));
+   const pending=prompts(state.detail);if(pending.length&&!t.stale)content.append(promptCarousel(pending));
    const actions=el("div",undefined,"buttons");if(phase(t)==="Done")actions.append(btn("Dismiss",()=>{markReviewed(t);updateShell(state.shell);render(true);}));if(!state.demo)actions.append(btn("Open in T3 Code",async()=>{try{await invoke("open_thread",{machineId:t.machineId||"local",threadId:t.rawId||t.id,desktop:prefs.openInDesktopApp});if(phase(t)==="Done"){markReviewed(t);updateShell(state.shell);render(true);}}catch(e){state.error=String(e);render(true);}}));if(phase(t)!=="Done"&&(!t.protocolV2||t.activeRunId))actions.append(btn("Interrupt",()=>{if(confirm("Interrupt this turn?"))perform("interrupt",{turnId:t.protocolV2?t.activeRunId:t.latestTurn?.turnId});}));if(phase(t)==="Done"){actions.classList.add("review-bar");actions.prepend(el("span","✓ Finished · not reviewed yet","review-label"));}content.append(actions);
   }else content.append(el("p","No agents running yet.","subtle"));
-   if(state.demo){const controls=el("div",undefined,"buttons");if(state.demo.step===2)controls.append(btn("Try multiple agents",()=>{state.demo.step=3;demoFrame();},true));if(state.demo.step===3&&state.demo.switched)controls.append(btn("Test local connection",testDemoConnection,true));controls.append(btn("End walkthrough",endDemo));content.append(el("p","Quick start: "+state.demo.caption,"subtle"),controls);}else content.append(btn("Settings",()=>showSettings()));
+   if(state.demo){const controls=el("div",undefined,"buttons");if(state.demo.step===2)controls.append(btn("Try multiple agents",()=>{state.demo.step=3;demoFrame();},true));if(state.demo.step===3&&state.demo.switched)controls.append(btn("Test local connection",testDemoConnection,true));controls.append(btn("End walkthrough",endDemo));content.append(el("p","Quick start: "+state.demo.caption,"subtle"),controls);}else content.append(btn("Settings",openSettings));
   } else content.replaceChildren();
   $("error").textContent=state.error;
  }
- layout(width,expanded);
+ layout(width,expanded);sendWalkthroughState();
 }
 let lastSize="",layoutTarget=null,layoutApplied=null,layoutRunning=false;
 function springProgress(t){const x=Math.min(1,Math.max(0,t));return x===1?1:1-Math.pow(1-x,3);}
@@ -196,8 +229,8 @@ function rowsControl(label,key){const row=el("label",undefined,"setting");const 
 async function showSettings(){state.settings=true;state.force=true;try{const [profiles,displays,startup]=await Promise.all([invoke("machines"),invoke("displays"),invoke("autostart",{enabled:null})]);Object.assign(state,{profiles,displays,startup});}catch(e){state.error=String(e);}await refreshRelay();render(true);}
 function updateMessage(){const u=state.update;return ({unchecked:"Not checked yet",checking:"Checking for updates...",downloading:"Downloading signed update...",available:"Version "+u.version+" is available",ready:"Version "+u.version+" is ready to install","up-to-date":"You are up to date",error:u.error})[u.status]||u.status;}
 function updateButtons(){const u=state.update;const b=[btn("Check now",()=>checkUpdates(false))];if(u.status==="available")b.push(btn("Download",downloadUpdate,true));if(u.status==="ready")b.push(btn("Install and relaunch",async()=>{if(!confirm("Install the signed update and relaunch T3Notch?"))return;try{await invoke("install_update");}catch(e){state.update={status:"error",error:String(e)};render(true);}},true));if(u.notes)b.push(btn("What's new",()=>{const p=el("p",u.notes,"subtle");content.append(p);lastSize="";render();}));return b;}
-async function checkUpdates(auto){if(state.updateBusy)return;state.updateBusy=true;state.update={status:"checking"};render(true);try{state.update=await invoke("check_updates",{prerelease:prefs.includePrereleases});}catch(e){state.update={status:"error",error:String(e)};}finally{state.updateBusy=false;render(true);}if(state.update.status==="available"&&auto&&prefs.automaticDownload)await downloadUpdate();}
-async function downloadUpdate(){if(state.updateBusy)return;state.updateBusy=true;state.update={...state.update,status:"downloading"};render(true);try{state.update={...state.update,...await invoke("download_update")};}catch(e){state.update={status:"error",error:String(e)};}finally{state.updateBusy=false;render(true);}}
+async function checkUpdates(auto){if(state.updateBusy)return;state.updateBusy=true;state.update={status:"checking"};render(true);try{state.update=await invoke("check_updates",{prerelease:prefs.includePrereleases});}catch(e){state.update={status:"error",error:String(e)};}finally{state.updateBusy=false;render(true);}window.__TAURI__.event.emitTo("settings","update-state",state.update).catch(()=>{});if(state.update.status==="available"&&auto&&prefs.automaticDownload)await downloadUpdate();}
+async function downloadUpdate(){if(state.updateBusy)return;state.updateBusy=true;state.update={...state.update,status:"downloading"};render(true);try{state.update={...state.update,...await invoke("download_update")};}catch(e){state.update={status:"error",error:String(e)};}finally{state.updateBusy=false;render(true);window.__TAURI__.event.emitTo("settings","update-state",state.update).catch(()=>{});}}
 let relayState={configured:false,active:false,environments:[]};
 let relayBusy=false;
 let relayMessage="";
@@ -237,9 +270,12 @@ function settingsView(){
  section("MACHINES",el("p",state.localConnected?"Local · Connected":"Local · Not connected","subtle"),...machineRows,link,code,append(el("label"),insecure,el("span","Allow unencrypted HTTP for this machine")),pair,...state.machineErrors.map(e=>el("p",e,"subtle")));
  section("T3 CONNECT",relayPanel());
  section("UPDATES",toggle("Check automatically","automaticUpdates"),toggle("Download in the background","automaticDownload"),toggle("Include pre-releases","includePrereleases"),el("p",updateMessage(),"subtle"),...updateButtons());
- section("PREFERENCES",btn("Quick start",startDemo),btn("Reset to defaults",()=>{prefs={...defaults};localStorage.removeItem("settings");render(true);}),el("span","T3Notch for Windows · Development build","subtle"));
+ section("PREFERENCES",btn("Quick start",openWalkthrough),btn("Reset to defaults",()=>{prefs={...defaults};localStorage.removeItem("settings");render(true);}),el("span","T3Notch for Windows · Development build","subtle"));
  return view;
 }
+function openWalkthrough(){invoke("open_control",{mode:"walkthrough"}).catch(()=>startDemo());}
+function openSettings(){invoke("open_control",{mode:"settings"}).catch(()=>showSettings());}
+function sendWalkthroughState(){if(state.demo)window.__TAURI__.event.emitTo("walkthrough","walkthrough-state",{step:state.demo.step,caption:state.demo.caption||"",switched:!!state.demo.switched}).catch(()=>{});}
 function startDemo(){if(state.demo||state.busy){state.error="Connection check is running; try again.";render(true);return;}state.demo={step:0,old:{shell:state.shell,detail:state.detail,focused:state.focused,connected:state.connected,seenActive:state.seenActive,completed:state.completed,reviewed:state.reviewed},started:new Date().toISOString()};state.settings=false;state.connected=true;state.force=true;state.seenActive=new Set();state.completed=new Set();state.reviewed=new Set();demoFrame();}
 function demoFrame(){const d=state.demo;if(!d)return;if(d.step===3){const make=(id,title,provider,model,projectId)=>({id,rawId:id,machineId:"demo",projectId,machineLabel:"Demo machine",machinePlatform:"Windows",title,modelSelection:{provider,model},latestTurn:{turnId:id+":run",state:"running",startedAt:d.started}});state.shell={projects:[{id:"demo:project",title:"Demo project"},{id:"demo:other",title:"Second project"}],threads:[make("demo:one","Build a feature","codex","Codex","demo:project"),make("demo:two","Review changes","claude","Claude","demo:project"),make("demo:three","Run checks","cursor","Cursor","demo:other")]};state.focused="demo:one";state.detail={id:state.focused,activities:[]};d.caption="Three pretend agents. Press a different card to switch.";render(true);return;}const id="demo:agent",turn="demo-turn",steps=[{step:"Inspect the project",status:"completed"},{step:"Build the change",status:d.step>1?"completed":"inProgress"},{step:"Verify the result",status:d.step>1?"completed":"pending"}];const t={id,rawId:"agent",machineId:"demo",projectId:"demo:project",machineLabel:"Demo machine",machinePlatform:"Windows",title:"Build a feature",modelSelection:{provider:"codex",model:"Codex"},latestTurn:{turnId:turn,state:d.step>1?"completed":"running",startedAt:d.started,completedAt:d.step>1?new Date().toISOString():null},branch:"feature/demo",hasPendingUserInput:d.step===1};state.shell={projects:[{id:"demo:project",title:"Demo project"}],threads:[t]};state.focused=id;if(d.step>1){state.completed.add(id);state.seenActive.delete(id);}state.detail={id,activities:[{id:"a",kind:"tool.started",summary:"Read project started",tone:"tool",sequence:1,payload:{itemType:"file_change",detail:"README.md"}},{id:"b",kind:"tool.completed",summary:"Read project completed",tone:"tool",sequence:2,payload:{itemType:"file_change",detail:"README.md"}},{id:"c",kind:"turn.plan.updated",turnId:turn,sequence:3,payload:{plan:steps}}]};if(d.step===1)state.detail.activities.push({id:"d",kind:"user-input.requested",sequence:4,payload:{requestId:"demo-question",questions:[{id:"choice",header:"Choose an approach",question:"How should the demo continue?",options:[{label:"Continue",description:"Complete the plan"},{label:"Review",description:"Review the result"}]}]}});d.caption=["Hover to see what the agent is doing.","Answer the question directly in the notch.","The completed plan stays available for review."][Math.min(d.step,2)];render(true);if(d.step===0)setTimeout(()=>{if(state.demo===d&&d.step===0)advanceDemo();},2500);}
 function advanceDemo(){if(!state.demo||state.demo.step>=2)return;state.demo.step++;demoFrame();if(state.demo.step===2)celebrate("Plan complete","Demo");render(true);}
@@ -258,6 +294,8 @@ function combine(machines){
  return result;
 }
 let nextLocalAttempt=0,localFailures=0;
+const detailCache=new Map();
+function detailCacheKey(t,m){return JSON.stringify([t.id,t.latestTurn?.turnId||"",m?.shell?.snapshotSequence??null]);}
 async function connect(token){
  if(state.demo||state.busy)return;state.busy=true;
  try{const data=await invoke("connect",{token:token||null});state.localConnected=true;state.connected=true;state.descriptor=data.descriptor;state.localError=data.credentialWarning||"";localFailures=0;}
@@ -275,8 +313,12 @@ async function poll(force=false){
   state.error=data.vaultError||(!state.connected?(state.machineErrors[0]||state.localError):"");
   const result=combine(ms);updateShell(result);
   const t=active().find(x=>x.id===state.focused);
-  if(t){const d=await invoke("detail",{threadId:t.rawId,machineId:t.machineId});if(state.focused===t.id){
-   state.detail=normalizeDetail(d,t);
+  if(t){const m=ms.find(x=>x.id===t.machineId),key=detailCacheKey(t,m),cached=detailCache.get(t.id);
+   const canReuse=!force&&m?.shell?.snapshotSequence!=null&&cached?.key===key&&Date.now()-cached.at<5000;
+   const normalized=canReuse?cached.detail:normalizeDetail(await invoke("detail",{threadId:t.rawId,machineId:t.machineId}),t);
+   if(!canReuse){detailCache.set(t.id,{key,detail:normalized,at:Date.now()});if(detailCache.size>64)detailCache.delete(detailCache.keys().next().value);}
+   if(state.focused===t.id){
+   state.detail=normalized;
    const plan=activities(state.detail).filter(a=>a.kind==="turn.plan.updated").at(-1)?.payload?.plan||[];
    const k=t.id+":"+JSON.stringify(plan);
    if(prefs.celebrateMilestones&&plan.length&&plan.every(p=>p.status==="completed")&&state.lastPlan&&state.lastPlan.id===t.id&&!state.lastPlan.done&&state.lastPlan.key!==k)celebrate("Plan complete",t.title);
@@ -288,4 +330,4 @@ root.addEventListener("mouseenter",()=>{state.hover=true;render();});root.addEve
 let cursorBusy=false;setInterval(async()=>{if(cursorBusy)return;cursorBusy=true;try{const hover=await invoke("cursor_near",{expanded:!body.hidden});if(hover!==state.hover){state.hover=hover;render();}}catch{}finally{cursorBusy=false;}},100);$("strip").addEventListener("click",()=>{state.force=!state.force;render();});
 let mergeBusy=false;setInterval(async()=>{if(state.demo||mergeBusy||!prefs.watchMerges||!prefs.celebrateMilestones)return;mergeBusy=true;try{const targets=active().filter(t=>t.machineId==="local"&&t.branch&&t.worktreePath).map(t=>({id:t.id,branch:t.branch,root:t.worktreePath}));const events=await invoke("watch_merges",{targets,forge:prefs.askForgeForMerges});if(events.length){celebrate("Branch merged",events[0].branch+" → "+events[0].base);render(true);}}catch{}finally{mergeBusy=false;}},15000);
 setTimeout(()=>{if(prefs.automaticUpdates)checkUpdates(true);},15000);setInterval(()=>{if(prefs.automaticUpdates)checkUpdates(true);},21600000);
-async function loop(){if(!state.demo&&!state.settings&&!state.localConnected&&Date.now()>nextLocalAttempt){await connect();}else await poll();setTimeout(loop,active().length?800:3000);}window.__TAURI__.event.listen("open-settings",showSettings).catch(()=>{});window.__TAURI__.event.listen("show-notch",()=>{state.force=true;render(true);}).catch(()=>{});render(true);loop();setInterval(()=>{$("clock").textContent=elapsed(active().find(t=>t.id===state.focused));},1000);
+async function loop(){if(!state.demo&&!state.settings&&!state.localConnected&&Date.now()>nextLocalAttempt){await connect();}else await poll();setTimeout(loop,active().length?800:3000);}window.__TAURI__.event.listen("open-settings",openSettings).catch(()=>{});window.__TAURI__.event.listen("walkthrough-closed",()=>{if(state.demo)endDemo();}).catch(()=>{});window.__TAURI__.event.listen("control-action",e=>{const {action,value}=e.payload||{};switch(action){case "preferences":{const old=prefs;prefs={...defaults};for(const k of Object.keys(defaults)){if(typeof value?.[k]===typeof defaults[k])prefs[k]=value[k];}for(const k of ["activityRows","taskRows"])prefs[k]=Math.min(8,Math.max(3,Math.round(prefs[k])));try{localStorage.setItem("settings",JSON.stringify(prefs));}catch{}if(old.watchMerges!==prefs.watchMerges||old.askForgeForMerges!==prefs.askForgeForMerges)invoke("reset_merge_watch").catch(()=>{});lastSize="";render(true);break;}case "preview":if(prefs.celebrateMilestones){celebrate(value==="merge"?"Branch merged":"Plan complete","Preview");render(true);}break;case "refresh":poll(true);break;case "demo-start":if(!state.demo)startDemo();else sendWalkthroughState();break;case "demo-crowd":if(state.demo&&state.demo.step>=2){state.demo.step=3;demoFrame();}break;case "demo-tested":if(state.demo&&value===true)state.demo.old.connected=true;break;case "demo-end":if(state.demo)endDemo();break;case "update-state":window.__TAURI__.event.emitTo("settings","update-state",state.update).catch(()=>{});break;}}).catch(()=>{});window.__TAURI__.event.listen("show-notch",()=>{state.force=true;render(true);}).catch(()=>{});render(true);loop();setInterval(()=>{$("clock").textContent=elapsed(active().find(t=>t.id===state.focused));},1000);

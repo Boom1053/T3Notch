@@ -1,8 +1,10 @@
 {
   "identifier": "main",
-  "description": "Notch window",
+  "description": "Notch and local control windows",
   "windows": [
-    "main"
+    "main",
+    "settings",
+    "walkthrough"
   ],
   "permissions": [
     "core:default"

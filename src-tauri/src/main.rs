@@ -12,7 +12,10 @@ use std::{path::PathBuf, time::Duration};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Emitter;
-use tauri::{Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow};
+use tauri::{
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -620,6 +623,51 @@ fn autostart(enabled: Option<bool>) -> Result<bool, String> {
     }
     Ok(run.get_value::<String, _>("T3Notch").is_ok())
 }
+fn show_control_window(app: &AppHandle, mode: &str) -> Result<(), String> {
+    let (label, file, title, width, height) = match mode {
+        "settings" => ("settings", "settings.html", "T3Notch Settings", 510., 720.),
+        "walkthrough" => (
+            "walkthrough",
+            "walkthrough.html",
+            "Welcome to T3Notch",
+            560.,
+            490.,
+        ),
+        _ => return Err("Unknown control window".into()),
+    };
+    if let Some(w) = app.get_webview_window(label) {
+        w.show().map_err(|e| e.to_string())?;
+        return w.set_focus().map_err(|e| e.to_string());
+    }
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(file.into()))
+        .title(title)
+        .inner_size(width, height)
+        .min_inner_size(420., 350.)
+        .center()
+        .resizable(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+#[tauri::command]
+async fn open_control(app: AppHandle, mode: String) -> Result<(), String> {
+    show_control_window(&app, &mode)
+}
+#[tauri::command]
+fn close_control(window: WebviewWindow) -> Result<(), String> {
+    if !matches!(window.label(), "settings" | "walkthrough") {
+        return Err("Not a control window".into());
+    }
+    window.close().map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+#[tauri::command]
+fn open_startup_settings() -> Result<(), String> {
+    shell_open("ms-settings:startupapps")
+}
 #[tauri::command]
 fn attention_sound() {
     #[link(name = "user32")]
@@ -639,10 +687,10 @@ fn main() {
         .expect("HTTP client");
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.emit("open-settings", ());
-            }
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = show_control_window(&app, "settings");
+            });
         }))
         .manage(Mutex::new(merges::Watcher::default()))
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -671,6 +719,10 @@ fn main() {
             open_thread,
             autostart,
             attention_sound,
+            open_control,
+            close_control,
+            app_version,
+            open_startup_settings,
             window::cursor_near,
             merges::watch_merges,
             merges::reset_merge_watch,
@@ -689,10 +741,10 @@ fn main() {
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => app.exit(0),
                     "settings" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.emit("open-settings", ());
-                        }
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = show_control_window(&app, "settings");
+                        });
                     }
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -711,6 +763,13 @@ fn main() {
                 w.show()?;
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "walkthrough" && matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = window
+                    .app_handle()
+                    .emit_to("main", "walkthrough-closed", ());
+            }
         })
         .run(tauri::generate_context!())
         .expect("T3Notch failed");
