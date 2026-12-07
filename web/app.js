@@ -86,11 +86,36 @@ function layout(w,expanded){const h=expanded?Math.min(860,32+body.scrollHeight):
 function savePref(key,value){prefs[key]=value;if(key==="watchMerges"||key==="askForgeForMerges")invoke("reset_merge_watch").catch(()=>{});try{localStorage.setItem("settings",JSON.stringify(prefs));}catch{};lastSize="";render(true);}
 function toggle(label,key){const row=el("label",undefined,"setting");const input=el("input");input.type="checkbox";input.checked=!!prefs[key];input.onchange=()=>savePref(key,input.checked);return append(row,el("span",label),input);}
 function rowsControl(label,key){const row=el("label",undefined,"setting");const input=el("select");for(let n=3;n<=8;n++){const o=el("option",n);o.value=n;input.append(o);}input.value=prefs[key];input.onchange=()=>savePref(key,Number(input.value));return append(row,el("span",label),input);}
-async function showSettings(){state.settings=true;state.force=true;try{const [profiles,displays,startup]=await Promise.all([invoke("machines"),invoke("displays"),invoke("autostart",{enabled:null})]);Object.assign(state,{profiles,displays,startup});}catch(e){state.error=String(e);}render(true);}
+async function showSettings(){state.settings=true;state.force=true;try{const [profiles,displays,startup]=await Promise.all([invoke("machines"),invoke("displays"),invoke("autostart",{enabled:null})]);Object.assign(state,{profiles,displays,startup});}catch(e){state.error=String(e);}await refreshRelay();render(true);}
 function updateMessage(){const u=state.update;return ({unchecked:"Not checked yet",checking:"Checking for updates...",downloading:"Downloading signed update...",available:"Version "+u.version+" is available",ready:"Version "+u.version+" is ready to install","up-to-date":"You are up to date",error:u.error})[u.status]||u.status;}
 function updateButtons(){const u=state.update;const b=[btn("Check now",()=>checkUpdates(false))];if(u.status==="available")b.push(btn("Download",downloadUpdate,true));if(u.status==="ready")b.push(btn("Install and relaunch",async()=>{if(!confirm("Install the signed update and relaunch T3Notch?"))return;try{await invoke("install_update");}catch(e){state.update={status:"error",error:String(e)};render(true);}},true));if(u.notes)b.push(btn("What's new",()=>{const p=el("p",u.notes,"subtle");content.append(p);lastSize="";render();}));return b;}
 async function checkUpdates(auto){if(state.updateBusy)return;state.updateBusy=true;state.update={status:"checking"};render(true);try{state.update=await invoke("check_updates",{prerelease:prefs.includePrereleases});}catch(e){state.update={status:"error",error:String(e)};}finally{state.updateBusy=false;render(true);}if(state.update.status==="available"&&auto&&prefs.automaticDownload)await downloadUpdate();}
 async function downloadUpdate(){if(state.updateBusy)return;state.updateBusy=true;state.update={...state.update,status:"downloading"};render(true);try{state.update={...state.update,...await invoke("download_update")};}catch(e){state.update={status:"error",error:String(e)};}finally{state.updateBusy=false;render(true);}}
+let relayState={configured:false,active:false,environments:[]};
+let relayBusy=false;
+let relayMessage="";
+async function refreshRelay(){try{relayState=await invoke("relay_status");}catch(e){relayMessage=String(e);}}
+function relayPanel(){
+ const panel=el("div");
+ if(!relayState.configured){panel.append(el("p","T3 Connect public configuration is unavailable in this build. Direct machine pairing is still available.","subtle"));return panel;}
+ panel.append(el("p","Development integration. Use only a short-lived template token issued by an authorized T3 Connect sign-in provider. Never use a password or a saved application credential.","subtle"));
+ if(!relayState.active){
+  const token=el("input");token.type="password";token.autocomplete="off";token.placeholder="Authorized template token";
+  const begin=btn("Discover machines",async()=>{if(relayBusy)return;relayBusy=true;begin.disabled=true;const value=token.value;token.value="";try{relayState=await invoke("relay_begin",{token:value});relayMessage="";}catch(e){relayMessage=String(e);}finally{relayBusy=false;render(true);}},true);
+  begin.disabled=relayBusy;append(panel,token,begin);
+ }else{
+  panel.append(el("p","Authorized temporary session","subtle"));
+  if(!relayState.environments.length)panel.append(el("p","No linked environments.","subtle"));
+  for(const env of relayState.environments){
+   const pair=btn("Pair",async()=>{if(relayBusy)return;relayBusy=true;pair.disabled=true;try{await invoke("relay_pair",{id:env.environmentId});state.profiles=await invoke("machines");relayMessage="Machine paired.";}catch(e){relayMessage=String(e);}finally{relayBusy=false;render(true);poll(true);}});
+   pair.disabled=relayBusy;panel.append(append(el("div",undefined,"row spread"),el("span",env.label||env.environmentId),pair));
+  }
+  const end=btn("End temporary session",async()=>{if(relayBusy)return;relayBusy=true;try{relayState=await invoke("relay_end");relayMessage="";}catch(e){relayMessage=String(e);}finally{relayBusy=false;render(true);}});
+  end.disabled=relayBusy;panel.append(end);
+ }
+ if(relayMessage)panel.append(el("p",relayMessage,"subtle"));
+ return panel;
+}
 function settingsView(){
  const view=el("div");view.id="settings-panel";
  append(view,append(el("div",undefined,"row spread"),el("h2","Settings"),btn("Done",()=>{state.settings=false;state.force=false;render(true);})));
@@ -103,6 +128,7 @@ function settingsView(){
  const machineRows=[];for(const m of state.profiles){const r=el("div",undefined,"box");const enabled=el("input");enabled.type="checkbox";enabled.checked=m.enabled;enabled.onchange=async()=>{try{await invoke("machine_change",{id:m.id,enabled:enabled.checked,remove:false});state.profiles=await invoke("machines");}catch(e){state.error=String(e);}render(true);poll(true);};append(r,append(el("label",undefined,"setting"),el("span",m.label),enabled),el("span",m.endpoint,"subtle"),btn("Remove",async()=>{if(!confirm("Remove this machine?"))return;try{await invoke("machine_change",{id:m.id,enabled:null,remove:true});state.profiles=await invoke("machines");}catch(e){state.error=String(e);}render(true);poll(true);}));machineRows.push(r);}
  const link=el("input");link.type="password";link.placeholder="Pairing link or backend URL";const code=el("input");code.type="password";code.placeholder="Pairing code (advanced)";const insecure=el("input");insecure.type="checkbox";const pair=btn("Add machine",async()=>{pair.disabled=true;try{await invoke("pair_machine",{link:link.value,code:code.value||null,insecure:insecure.checked});link.value="";code.value="";state.profiles=await invoke("machines");state.error="";}catch(e){state.error=String(e);}finally{pair.disabled=false;render(true);poll(true);}},true);
  section("MACHINES",el("p",state.localConnected?"Local · Connected":"Local · Not connected","subtle"),...machineRows,link,code,append(el("label"),insecure,el("span","Allow unencrypted HTTP for this machine")),pair,...state.machineErrors.map(e=>el("p",e,"subtle")));
+ section("T3 CONNECT",relayPanel());
  section("UPDATES",toggle("Check automatically","automaticUpdates"),toggle("Download in the background","automaticDownload"),toggle("Include pre-releases","includePrereleases"),el("p",updateMessage(),"subtle"),...updateButtons());
  section("PREFERENCES",btn("Quick start",startDemo),btn("Reset to defaults",()=>{prefs={...defaults};localStorage.removeItem("settings");render(true);}),el("span","T3Notch for Windows · Development build","subtle"));
  return view;

@@ -19,6 +19,7 @@ struct Api {
     client: Client,
     session: Mutex<Option<Session>>,
     remotes: Mutex<Result<BTreeMap<String, remote::Remote>, String>>,
+    relay_session: Mutex<Option<remote::connect_session::ConnectSession>>,
 }
 #[derive(Clone)]
 struct Session {
@@ -204,6 +205,51 @@ async fn pair_machine(
     remote::save(&next)?;
     *g = Ok(next);
     Ok(result)
+}
+#[tauri::command]
+async fn relay_status(api: State<'_, Api>) -> Result<Value, String> {
+    let mut session = api.relay_session.lock().await;
+    if session.as_ref().is_some_and(|s| s.is_expired()) {
+        *session = None;
+    }
+    Ok(session.as_ref().map(|s| s.public_status()).unwrap_or_else(|| json!({"configured":remote::connect_session::configured(),"active":false,"environments":[]})))
+}
+#[tauri::command]
+async fn relay_begin(api: State<'_, Api>, token: String) -> Result<Value, String> {
+    let mut current = api.relay_session.lock().await;
+    let session = remote::connect_session::ConnectSession::begin(&api.client, token).await?;
+    let status = session.public_status();
+    *current = Some(session);
+    Ok(status)
+}
+#[tauri::command]
+async fn relay_pair(api: State<'_, Api>, id: String) -> Result<Value, String> {
+    let session = api.relay_session.lock().await;
+    let mut r = session
+        .as_ref()
+        .ok_or("No authorized T3 Connect session")?
+        .connect(&id)
+        .await?;
+    let mut g = api.remotes.lock().await;
+    let mut next = g.as_ref().map_err(Clone::clone)?.clone();
+    if let Some(previous) = next.get(&r.id) {
+        if previous.endpoint != r.endpoint {
+            return Err(
+                "Existing machine uses a different endpoint; remove it before pairing again".into(),
+            );
+        }
+        r.enabled = previous.enabled;
+    }
+    let result = r.public();
+    next.insert(r.id.clone(), r);
+    remote::save(&next)?;
+    *g = Ok(next);
+    Ok(result)
+}
+#[tauri::command]
+async fn relay_end(api: State<'_, Api>) -> Result<Value, String> {
+    *api.relay_session.lock().await = None;
+    Ok(json!({"configured":remote::connect_session::configured(),"active":false,"environments":[]}))
 }
 #[tauri::command]
 async fn machine_change(
@@ -494,6 +540,7 @@ fn main() {
             client,
             session: Mutex::new(None),
             remotes: Mutex::new(remote::load()),
+            relay_session: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             connect,
@@ -504,6 +551,10 @@ fn main() {
             world,
             machines,
             pair_machine,
+            relay_status,
+            relay_begin,
+            relay_pair,
+            relay_end,
             machine_change,
             displays,
             open_thread,

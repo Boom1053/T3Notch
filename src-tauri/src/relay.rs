@@ -3,7 +3,7 @@ use super::{canonical, pair_with_key, proof, Remote, B64};
 use base64::Engine;
 use p256::{ecdsa::SigningKey, elliptic_curve::rand_core::OsRng};
 use reqwest::{Client, Url};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 const SCOPES: &str = "environment:status environment:connect";
 const ACCESS_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Environment {
     pub environment_id: String,
@@ -57,15 +57,15 @@ impl CachedToken {
     }
 }
 
-pub struct Relay<'a> {
-    client: &'a Client,
+pub struct Relay {
+    client: Client,
     base: Url,
     key: SigningKey,
     cache: Mutex<Option<CachedToken>>,
 }
 
-impl<'a> Relay<'a> {
-    pub fn new(client: &'a Client, raw: &str) -> Result<Self, String> {
+impl Relay {
+    pub fn new(client: &Client, raw: &str) -> Result<Self, String> {
         let base = Url::parse(raw).map_err(|_| "Invalid relay URL")?;
         if base.scheme() != "https"
             || base.host_str().is_none()
@@ -77,7 +77,7 @@ impl<'a> Relay<'a> {
             return Err("Relay requires a trusted HTTPS URL".into());
         }
         Ok(Self {
-            client,
+            client: client.clone(),
             base,
             key: SigningKey::random(&mut OsRng),
             cache: Mutex::new(None),
@@ -253,7 +253,7 @@ impl<'a> Relay<'a> {
             .filter(|s| !s.is_empty())
             .ok_or("Missing bootstrap credential")?;
         pair_with_key(
-            self.client,
+            &self.client,
             endpoint,
             code,
             false,
@@ -352,7 +352,7 @@ mod tests {
                 .unwrap();
             // Loopback HTTP is deliberately confined to the test harness.
             let r = Relay {
-                client: &client,
+                client: client.clone(),
                 base: Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap(),
                 key: SigningKey::random(&mut OsRng),
                 cache: Mutex::new(None),

@@ -42,6 +42,10 @@ The overlay requires an interactive Windows session, not Server Core or a Sessio
 
 To build from source on Windows, install the Rust MSVC toolchain, Node.js, Visual Studio C++ Build Tools and WebView2. Run `npm ci`, `npm run check`, and `npm run build` from the repository root. Future installers and portable builds, if provided, will be published through [GitHub Releases](https://github.com/Boom1053/T3Notch/releases). Inherited macOS release tags are not Windows releases.
 
+## T3 Connect (development integration)
+
+The relay protocol and a temporary-session settings panel are implemented. The panel requires trusted public configuration supplied through the T3CODE_CLERK_PUBLISHABLE_KEY, T3CODE_CLERK_JWT_TEMPLATE and T3CODE_RELAY_URL environment variables, and an expiring template token from an authorized sign-in provider. No automatic import of another application's saved credentials is performed. The template token is not written to disk; pairing creates the normal DPAPI-protected machine credential. Ending the temporary discovery session does not remove paired machines. Direct machine pairing remains available without T3 Connect configuration. Native Windows sign-in, unattended credential renewal, and live relay interoperability still require implementation or verification.
+
 ## Upstream tracking
 
 Original project: [zortos293/T3Notch](https://github.com/zortos293/T3Notch).
