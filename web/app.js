@@ -13,7 +13,30 @@ function normalizeThread(t,schemaVersion){
  if(schemaVersion!==2)return t;
  const runStatus=t.activityRunStatus||t.status;
  const status=["preparing","queued","starting"].includes(runStatus)?"starting":["running","waiting"].includes(runStatus)?"running":runStatus==="failed"?"error":["completed","interrupted","cancelled","rolled_back","idle"].includes(runStatus)?"completed":null;
- return {...t,protocolV2:true,session:{status:status==="completed"?"idle":status},latestTurn:{turnId:t.activeRunId||t.latestRunId,requestedAt:t.latestRunRequestedAt,startedAt:t.activityRunStartedAt||t.latestRunStartedAt,completedAt:t.latestRunCompletedAt,state:status},hasPendingUserInput:t.pendingRuntimeRequest?.kind==="user_input",hasPendingApprovals:false};
+ return {...t,protocolV2:true,session:{status:status==="completed"?"idle":status},latestTurn:{turnId:t.activeRunId||t.latestRunId,requestedAt:t.latestRunRequestedAt,startedAt:t.activityRunStartedAt||t.latestRunStartedAt,completedAt:t.latestRunCompletedAt,state:status},hasPendingUserInput:t.pendingRuntimeRequest?.kind==="user_input",hasPendingApprovals:["command","file-read","file-change","mcp-elicitation","permission"].includes(t.pendingRuntimeRequest?.kind)};
+}
+function normalizeDetail(d,t){
+ if(!t.protocolV2)return {...d.thread,id:t.id};
+ const projection=d?.projection||{},runId=t.latestTurn?.turnId;
+ const rows=projection.turnItems||[],activities=[];
+ const pending=new Set((projection.runtimeRequests||[]).filter(r=>r.status==="pending").map(r=>r.id));
+ const labels={command_execution:"Command",file_change:"File change",file_search:"File search",web_search:"Web search",dynamic_tool:"Tool",subagent:"Subagent"};
+ for(const item of rows){
+  if(!item||item.runId!==runId)continue;
+  const base={id:item.id,sequence:item.ordinal,createdAt:item.updatedAt,turnId:item.runId};
+  if(labels[item.type]){
+   const terminal=["completed","failed","cancelled","interrupted"].includes(item.status);
+   const raw=item.type==="command_execution"?item.input:item.type==="file_change"?item.fileName:item.type==="file_search"?item.pattern:item.type==="web_search"?(item.patterns||[]).join(", "):item.type==="dynamic_tool"?item.toolName:item.title;
+   activities.push({...base,kind:terminal?"tool.completed":"tool.started",tone:"tool",summary:item.title||labels[item.type],payload:{itemType:item.type,detail:typeof raw==="string"?raw.slice(0,240):"",outcome:item.status}});
+  }else if(item.type==="todo_list"){
+   activities.push({...base,kind:"turn.plan.updated",payload:{plan:(item.steps||[]).map(s=>({step:s.text,status:s.status==="running"?"inProgress":s.status}))}});
+  }else if((item.type==="approval_request"||item.type==="user_input_request")&&pending.has(item.requestId)){
+   activities.push({...base,kind:item.type==="approval_request"?"approval.requested":"user-input.requested",payload:{requestId:item.requestId,requestKind:item.requestKind,detail:item.prompt||item.reason,questions:item.questions||[],options:item.options||[]}});
+  }
+ }
+ const plan=(projection.plans||[]).filter(p=>p.runId===runId&&p.kind==="todo_list"&&p.status!=="superseded"&&Array.isArray(p.steps)).at(-1);
+ if(plan&&!activities.some(a=>a.kind==="turn.plan.updated"))activities.push({id:plan.id,kind:"turn.plan.updated",turnId:runId,sequence:Number.MAX_SAFE_INTEGER,payload:{plan:plan.steps.map(s=>({step:s.text,status:s.status==="running"?"inProgress":s.status}))}});
+ return {id:t.id,activities};
 }
 function phase(t) {
  if(t.hasPendingApprovals)return "Needs approval";
@@ -78,8 +101,8 @@ function render(force=false){
    const plan=all.filter(a=>a.kind==="turn.plan.updated"&&(!t.latestTurn?.turnId||a.turnId===t.latestTurn.turnId)).at(-1)?.payload?.plan||[];
    if(plan.length){content.append(el("h3","TASKS"));for(const p of plan.slice(0,prefs.taskRows))content.append(line(p.step,p.status==="completed"?"✓":p.status==="inProgress"?"◉":"○",p.status==="completed"?"done":p.status));}
    if(plan.length>prefs.taskRows)content.append(el("div","+"+(plan.length-prefs.taskRows)+" more","subtle"));
-   const pending=prompts(state.detail);if(pending.length)content.append(promptBox(pending[0]));
-   const actions=el("div",undefined,"buttons");if(phase(t)==="Done")actions.append(btn("Dismiss",()=>{state.reviewed.add(t.id);updateShell(state.shell);render(true);}));if(!state.demo)actions.append(btn("Open in T3 Code",async()=>{try{await invoke("open_thread",{machineId:t.machineId||"local",threadId:t.rawId||t.id,desktop:prefs.openInDesktopApp});if(phase(t)==="Done"){state.reviewed.add(t.id);updateShell(state.shell);render(true);}}catch(e){state.error=String(e);render(true);}}));if(phase(t)!=="Done"&&!t.protocolV2)actions.append(btn("Interrupt",()=>{if(confirm("Interrupt this turn?"))perform("interrupt",{turnId:t.latestTurn?.turnId});}));content.append(actions);if(t.protocolV2)content.append(el("p","Connected using protocol 2. Detailed activity and response controls are still being adapted.","subtle"));
+   const pending=prompts(state.detail);if(pending.length){if(t.protocolV2){const p=pending[0];const box=el("div",undefined,"box prompt");append(box,el("h3",p.kind==="approval.requested"?"NEEDS APPROVAL":"NEEDS INPUT"),el("p",p.p.detail||p.p.requestKind||"A response is required in T3 Code."));for(const q of p.p.questions||[]){append(box,el("p",q.question),...(q.options||[]).map(o=>el("p",o.label,"subtle")));}box.append(el("p","Open T3 Code to respond.","subtle"));content.append(box);}else content.append(promptBox(pending[0]));}
+   const actions=el("div",undefined,"buttons");if(phase(t)==="Done")actions.append(btn("Dismiss",()=>{state.reviewed.add(t.id);updateShell(state.shell);render(true);}));if(!state.demo)actions.append(btn("Open in T3 Code",async()=>{try{await invoke("open_thread",{machineId:t.machineId||"local",threadId:t.rawId||t.id,desktop:prefs.openInDesktopApp});if(phase(t)==="Done"){state.reviewed.add(t.id);updateShell(state.shell);render(true);}}catch(e){state.error=String(e);render(true);}}));if(phase(t)!=="Done"&&!t.protocolV2)actions.append(btn("Interrupt",()=>{if(confirm("Interrupt this turn?"))perform("interrupt",{turnId:t.latestTurn?.turnId});}));content.append(actions);if(t.protocolV2)content.append(el("p","Protocol 2 responses and interruption are not yet available in the notch.","subtle"));
   }else content.append(el("p","No agents running yet.","subtle"));
    if(state.demo)content.append(el("p","Quick start: "+state.demo.caption,"subtle"),btn("End walkthrough",endDemo));else content.append(btn("Settings",()=>showSettings()));
   } else content.replaceChildren();
@@ -174,7 +197,7 @@ async function poll(force=false){
   const result=combine(ms);updateShell(result);
   const t=active().find(x=>x.id===state.focused);
   if(t){const d=await invoke("detail",{threadId:t.rawId,machineId:t.machineId});if(state.focused===t.id){
-   state.detail=t.protocolV2?{id:t.id,activities:[]}:{...d.thread,id:t.id};
+   state.detail=normalizeDetail(d,t);
    const plan=activities(state.detail).filter(a=>a.kind==="turn.plan.updated").at(-1)?.payload?.plan||[];
    const k=t.id+":"+JSON.stringify(plan);
    if(prefs.celebrateMilestones&&plan.length&&plan.every(p=>p.status==="completed")&&state.lastPlan&&state.lastPlan.id===t.id&&!state.lastPlan.done&&state.lastPlan.key!==k)celebrate("Plan complete",t.title);
