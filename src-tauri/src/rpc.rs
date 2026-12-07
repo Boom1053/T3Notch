@@ -1,0 +1,240 @@
+use futures_util::{SinkExt, StreamExt};
+use reqwest::Url;
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{client::IntoClientRequest, Message},
+};
+
+pub fn command(
+    thread: &str,
+    command_id: &str,
+    action: &str,
+    request_id: Option<String>,
+    decision: Option<String>,
+    answers: Option<Value>,
+    run_id: Option<String>,
+) -> Result<Value, String> {
+    if thread.is_empty() || command_id.is_empty() {
+        return Err("Missing command identity".into());
+    }
+    let mut value = json!({"commandId":command_id,"threadId":thread});
+    match action {
+        "approval" => {
+            let d = decision
+                .filter(|d| {
+                    [
+                        "accept",
+                        "acceptForSession",
+                        "acceptAlways",
+                        "decline",
+                        "cancel",
+                    ]
+                    .contains(&d.as_str())
+                })
+                .ok_or("Invalid approval decision")?;
+            value["type"] = json!("runtime-request.respond");
+            value["requestId"] = json!(request_id
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing request ID")?);
+            value["decision"] = json!(d);
+        }
+        "input" => {
+            value["type"] = json!("runtime-request.respond");
+            value["requestId"] = json!(request_id
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing request ID")?);
+            value["answers"] = answers.filter(Value::is_object).ok_or("Missing answers")?;
+        }
+        "interrupt" => {
+            value["type"] = json!("run.interrupt");
+            value["runId"] = json!(run_id
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing active run ID")?);
+        }
+        _ => return Err("Invalid action".into()),
+    }
+    Ok(value)
+}
+
+fn response(message: &Value, id: &str) -> Option<Result<Value, String>> {
+    if message["requestId"] != id || message["_tag"] != "Exit" {
+        return None;
+    }
+    Some(match message["exit"]["_tag"].as_str() {
+        Some("Success") => Ok(message["exit"].get("value").cloned().unwrap_or(Value::Null)),
+        Some("Failure") => Err("T3 Code rejected the command".into()),
+        _ => Err("Invalid T3 Code command response".into()),
+    })
+}
+
+pub async fn call(
+    endpoint: &Url,
+    ticket: &str,
+    dpop: Option<&str>,
+    method: &str,
+    payload: Value,
+) -> Result<Value, String> {
+    let mut url = endpoint.join("ws").map_err(|_| "Invalid RPC endpoint")?;
+    let scheme = match endpoint.scheme() {
+        "http" => "ws",
+        "https" => "wss",
+        _ => return Err("Invalid RPC scheme".into()),
+    };
+    url.set_scheme(scheme).map_err(|_| "Invalid RPC scheme")?;
+    url.query_pairs_mut()
+        .append_pair("wsTicket", ticket)
+        .append_pair("orchestrationProtocol", "2");
+    let result = tokio::time::timeout(Duration::from_secs(12), async {
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| "Invalid RPC request")?;
+        if let Some(proof) = dpop {
+            request
+                .headers_mut()
+                .insert("dpop", proof.parse().map_err(|_| "Invalid RPC proof")?);
+        }
+        let (mut socket, _) = connect_async(request)
+            .await
+            .map_err(|_| "Cannot open T3 Code command socket")?;
+        let id = "1";
+        socket
+            .send(Message::Text(
+                json!({"_tag":"Request","id":id,"tag":method,"payload":payload,"headers":[]})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .map_err(|_| "Could not send command")?;
+        while let Some(frame) = socket.next().await {
+            let frame = frame.map_err(|_| "T3 Code command connection closed")?;
+            match frame {
+                Message::Text(text) => {
+                    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    if let Some(result) = response(&value, id) {
+                        return result;
+                    }
+                    if let Some(values) = value.as_array() {
+                        for value in values {
+                            if let Some(result) = response(value, id) {
+                                return result;
+                            }
+                        }
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        Err("T3 Code did not confirm the command".into())
+    })
+    .await;
+    result.map_err(|_| "T3 Code command timed out; check the app before retrying".to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn live_read_only_rpc() {
+        if std::env::var_os("T3NOTCH_LIVE_TEST").is_none() {
+            return;
+        }
+        tauri::async_runtime::block_on(async {
+            let token = crate::mint().await.expect("local session issuance failed");
+            let endpoint = crate::endpoint(crate::runtime_port().unwrap_or(3773));
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            let data: Value = client
+                .post(endpoint.join("api/auth/websocket-ticket/rpc").unwrap())
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let ticket = data["ticket"].as_str().expect("missing websocket ticket");
+            let result = call(
+                &endpoint,
+                ticket,
+                None,
+                "orchestration.getThreadTitles",
+                json!({"threadIds":[]}),
+            )
+            .await
+            .expect("read-only RPC failed");
+            assert!(result.is_object());
+        });
+    }
+
+    #[test]
+    fn command_contract() {
+        assert_eq!(
+            command("t", "c", "interrupt", None, None, None, Some("r".into())).unwrap(),
+            json!({"commandId":"c","threadId":"t","type":"run.interrupt","runId":"r"})
+        );
+        assert!(command("t", "c", "interrupt", None, None, None, None).is_err());
+        assert_eq!(
+            command(
+                "t",
+                "c",
+                "approval",
+                Some("p".into()),
+                Some("decline".into()),
+                None,
+                None
+            )
+            .unwrap()["type"],
+            "runtime-request.respond"
+        );
+        assert!(command(
+            "t",
+            "c",
+            "approval",
+            Some("p".into()),
+            Some("unknown".into()),
+            None,
+            None
+        )
+        .is_err());
+        assert_eq!(
+            command(
+                "t",
+                "c",
+                "input",
+                Some("p".into()),
+                None,
+                Some(json!({"q":"a"})),
+                None
+            )
+            .unwrap()["answers"],
+            json!({"q":"a"})
+        );
+    }
+    #[test]
+    fn only_matching_terminal_response_confirms() {
+        assert!(response(
+            &json!({"_tag":"Exit","requestId":"2","exit":{"_tag":"Success"}}),
+            "1"
+        )
+        .is_none());
+        assert!(response(
+            &json!({"_tag":"Exit","requestId":"1","exit":{"_tag":"Failure"}}),
+            "1"
+        )
+        .unwrap()
+        .is_err());
+        assert_eq!(response(&json!({"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{"ok":true}}}),"1").unwrap().unwrap(),json!({"ok":true}));
+    }
+}

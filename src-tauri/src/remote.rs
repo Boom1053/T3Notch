@@ -31,6 +31,14 @@ impl Remote {
     pub fn public(&self) -> Value {
         json!({"id":self.id,"label":self.label,"endpoint":self.endpoint,"enabled":self.enabled,"expiresAt":self.expires_at,"insecureHttp":self.insecure_http})
     }
+    pub fn websocket_proof(&self, url: &Url, ticket: &str) -> Result<String, String> {
+        if self.expires_at <= chrono::Utc::now().timestamp() {
+            return Err("Remote session expired; pair again".into());
+        }
+        let bytes = B64.decode(&self.key).map_err(|_| "Invalid stored key")?;
+        let key = SigningKey::from_slice(&bytes).map_err(|_| "Invalid stored key")?;
+        Ok(proof(&key, "GET", url, Some(ticket)))
+    }
     pub fn authorize(
         &self,
         method: &str,

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod merges;
 mod remote;
+mod rpc;
 mod updates;
 mod window;
 use chrono::Utc;
@@ -346,8 +347,66 @@ async fn dispatch(
     answers: Option<Value>,
     turn_id: Option<String>,
     machine_id: Option<String>,
+    protocol_v2: Option<bool>,
 ) -> Result<Value, String> {
     let s = session(&api, machine_id.as_deref()).await?;
+    if protocol_v2.unwrap_or(false) {
+        let command = rpc::command(
+            &thread_id,
+            &Uuid::new_v4().to_string(),
+            &action,
+            request_id,
+            decision,
+            answers,
+            turn_id,
+        )?;
+        let ticket_url = s
+            .endpoint
+            .join("api/auth/websocket-ticket/rpc")
+            .map_err(|_| "Invalid ticket endpoint")?;
+        let req = api
+            .client
+            .post(ticket_url.clone())
+            .header("Accept", "application/json");
+        let req = if let Some(r) = &s.remote {
+            r.authorize("POST", &ticket_url, req)?
+        } else {
+            req.bearer_auth(&s.token)
+        };
+        let response = req
+            .send()
+            .await
+            .map_err(|_| "Could not request command ticket")?;
+        if !response.status().is_success() {
+            return Err(format!("T3 Code ticket HTTP {}", response.status()));
+        }
+        let data: Value = response
+            .json()
+            .await
+            .map_err(|_| "Invalid command ticket response")?;
+        let ticket = data["ticket"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing command ticket")?;
+        let proof_url = s.endpoint.join("ws").map_err(|_| "Invalid RPC endpoint")?;
+        let proof = s
+            .remote
+            .as_ref()
+            .map(|r| r.websocket_proof(&proof_url, ticket))
+            .transpose()?;
+        let result = rpc::call(
+            &s.endpoint,
+            ticket,
+            proof.as_deref(),
+            "orchestration.dispatchCommand",
+            command,
+        )
+        .await?;
+        if result["sequence"].as_u64().is_none() {
+            return Err("T3 Code did not return a command sequence".into());
+        }
+        return Ok(result);
+    }
     let mut b = json!({"commandId":Uuid::new_v4().to_string(),"threadId":thread_id,"createdAt":Utc::now().to_rfc3339()});
     match action.as_str() {
         "approval" => {
