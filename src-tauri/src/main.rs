@@ -52,6 +52,12 @@ async fn request(api: &Api, s: &Session, url: Url, body: Option<Value>) -> Resul
         Some(b) => api.client.post(url.clone()).json(&b),
         None => api.client.get(url.clone()),
     };
+    let req = req.header("Accept", "application/json");
+    let req = if url.path().starts_with("/api/orchestration/") {
+        req.header("x-t3-orchestration-protocol", "2")
+    } else {
+        req
+    };
     let req = if let Some(r) = &s.remote {
         r.authorize(method, &url, req)?
     } else {

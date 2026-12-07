@@ -9,6 +9,12 @@ function el(tag, text, cls) { const e=document.createElement(tag);if(text!==unde
 function append(parent,...children){parent.append(...children.filter(Boolean));return parent;}
 function provider(t){const v=[t?.session?.providerName,t?.modelSelection?.provider,t?.modelSelection?.instanceId,t?.modelSelection?.model].filter(Boolean).join(" ").toLowerCase();return /claude|anthropic/.test(v)?"claude":/cursor/.test(v)?"cursor":/codex|openai|gpt/.test(v)?"codex":"";}
 function providerMark(t,size=13){const logo=window.providerLogos?.[provider(t)];if(!logo)return el("span","●","provider-fallback");const ns="http://www.w3.org/2000/svg";const svg=document.createElementNS(ns,"svg");svg.setAttribute("viewBox",logo.viewBox);svg.setAttribute("width",size);svg.setAttribute("height",size);svg.setAttribute("fill","currentColor");for(const p of logo.paths){const path=document.createElementNS(ns,"path");path.setAttribute("d",p.d);path.setAttribute("fill-rule",p.rule);svg.append(path);}return svg;}
+function normalizeThread(t,schemaVersion){
+ if(schemaVersion!==2)return t;
+ const runStatus=t.activityRunStatus||t.status;
+ const status=["preparing","queued","starting"].includes(runStatus)?"starting":["running","waiting"].includes(runStatus)?"running":runStatus==="failed"?"error":["completed","interrupted","cancelled","rolled_back","idle"].includes(runStatus)?"completed":null;
+ return {...t,protocolV2:true,session:{status:status==="completed"?"idle":status},latestTurn:{turnId:t.activeRunId||t.latestRunId,requestedAt:t.latestRunRequestedAt,startedAt:t.activityRunStartedAt||t.latestRunStartedAt,completedAt:t.latestRunCompletedAt,state:status},hasPendingUserInput:t.pendingRuntimeRequest?.kind==="user_input",hasPendingApprovals:false};
+}
 function phase(t) {
  if(t.hasPendingApprovals)return "Needs approval";
  if(t.hasPendingUserInput)return "Needs input";
@@ -73,7 +79,7 @@ function render(force=false){
    if(plan.length){content.append(el("h3","TASKS"));for(const p of plan.slice(0,prefs.taskRows))content.append(line(p.step,p.status==="completed"?"✓":p.status==="inProgress"?"◉":"○",p.status==="completed"?"done":p.status));}
    if(plan.length>prefs.taskRows)content.append(el("div","+"+(plan.length-prefs.taskRows)+" more","subtle"));
    const pending=prompts(state.detail);if(pending.length)content.append(promptBox(pending[0]));
-   const actions=el("div",undefined,"buttons");if(phase(t)==="Done")actions.append(btn("Dismiss",()=>{state.reviewed.add(t.id);updateShell(state.shell);render(true);}));if(!state.demo)actions.append(btn("Open in T3 Code",async()=>{try{await invoke("open_thread",{machineId:t.machineId||"local",threadId:t.rawId||t.id,desktop:prefs.openInDesktopApp});if(phase(t)==="Done"){state.reviewed.add(t.id);updateShell(state.shell);render(true);}}catch(e){state.error=String(e);render(true);}}));if(phase(t)!=="Done")actions.append(btn("Interrupt",()=>{if(confirm("Interrupt this turn?"))perform("interrupt",{turnId:t.latestTurn?.turnId});}));content.append(actions);
+   const actions=el("div",undefined,"buttons");if(phase(t)==="Done")actions.append(btn("Dismiss",()=>{state.reviewed.add(t.id);updateShell(state.shell);render(true);}));if(!state.demo)actions.append(btn("Open in T3 Code",async()=>{try{await invoke("open_thread",{machineId:t.machineId||"local",threadId:t.rawId||t.id,desktop:prefs.openInDesktopApp});if(phase(t)==="Done"){state.reviewed.add(t.id);updateShell(state.shell);render(true);}}catch(e){state.error=String(e);render(true);}}));if(phase(t)!=="Done"&&!t.protocolV2)actions.append(btn("Interrupt",()=>{if(confirm("Interrupt this turn?"))perform("interrupt",{turnId:t.latestTurn?.turnId});}));content.append(actions);if(t.protocolV2)content.append(el("p","Connected using protocol 2. Detailed activity and response controls are still being adapted.","subtle"));
   }else content.append(el("p","No agents running yet.","subtle"));
    if(state.demo)content.append(el("p","Quick start: "+state.demo.caption,"subtle"),btn("End walkthrough",endDemo));else content.append(btn("Settings",()=>showSettings()));
   } else content.replaceChildren();
@@ -145,7 +151,7 @@ function combine(machines){
   const label=m.descriptor?.label||m.id;
   const platform=[m.descriptor?.platform?.os,m.descriptor?.platform?.arch].filter(Boolean).join(" · ");
   for(const p of m.shell.projects||[])result.projects.push({...p,id:prefix+p.id});
-  for(const t of m.shell.threads||[])result.threads.push({...t,id:prefix+t.id,rawId:t.id,projectId:prefix+t.projectId,machineId:m.id,machineLabel:label,machinePlatform:platform});
+  for(const raw of m.shell.threads||[]){const t=normalizeThread(raw,m.shell.schemaVersion);result.threads.push({...t,id:prefix+t.id,rawId:t.id,projectId:prefix+t.projectId,machineId:m.id,machineLabel:label,machinePlatform:platform});}
  }
  return result;
 }
@@ -168,7 +174,7 @@ async function poll(force=false){
   const result=combine(ms);updateShell(result);
   const t=active().find(x=>x.id===state.focused);
   if(t){const d=await invoke("detail",{threadId:t.rawId,machineId:t.machineId});if(state.focused===t.id){
-   state.detail={...d.thread,id:t.id};
+   state.detail=t.protocolV2?{id:t.id,activities:[]}:{...d.thread,id:t.id};
    const plan=activities(state.detail).filter(a=>a.kind==="turn.plan.updated").at(-1)?.payload?.plan||[];
    const k=t.id+":"+JSON.stringify(plan);
    if(prefs.celebrateMilestones&&plan.length&&plan.every(p=>p.status==="completed")&&state.lastPlan&&state.lastPlan.id===t.id&&!state.lastPlan.done&&state.lastPlan.key!==k)celebrate("Plan complete",t.title);
