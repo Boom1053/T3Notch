@@ -11,13 +11,13 @@ A Windows-only fork of [T3Notch](https://github.com/zortos293/T3Notch), bringing
 
 ## Project status
 
-The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. Inherited source files are reference material until the Windows implementation replaces them. No Windows installer is available yet.
+The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.1.0. It provides a local API client, floating notch, agent cards, tasks, approvals, input and interrupt controls. Remote pairing, persistent credentials, full settings, onboarding, merge celebrations and signed updates are not implemented yet. No public Windows release is available yet.
 
 ## Target platforms
 
 - Windows Server 2025 with Desktop Experience (x64)
 - Windows 11 (x64)
-- Windows Server 2022 and Windows 10 (compatibility to be tested)
+- Windows 10 (x64)
 - Interactive local desktop and Remote Desktop sessions
 
 ## Feature parity goals
@@ -40,7 +40,7 @@ The overlay requires an interactive Windows session, not Server Core or a Sessio
 
 ## Installation
 
-Windows builds are not yet available. Future installers and portable builds, if provided, will be published through [GitHub Releases](https://github.com/Boom1053/T3Notch/releases). Inherited macOS release tags are not Windows releases.
+To build from source on Windows, install the Rust MSVC toolchain, Node.js, Visual Studio C++ Build Tools and WebView2. Run `npm ci`, `npm run check`, and `npm run build` from the repository root. Future installers and portable builds, if provided, will be published through [GitHub Releases](https://github.com/Boom1053/T3Notch/releases). Inherited macOS release tags are not Windows releases.
 
 ## Upstream tracking
 

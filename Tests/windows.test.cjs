@@ -1,0 +1,12 @@
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const fs=require("node:fs"),vm=require("node:vm");
+const context=vm.createContext({window:{__TAURI__:{core:{invoke(){}}}},document:{getElementById(){return {}}}});
+const source=fs.readFileSync("web/app.js","utf8").split('root.addEventListener("mouseenter"')[0];
+vm.runInContext(source,context);
+const evalJS=s=>vm.runInContext(s,context);
+test("approval takes precedence over running",()=>assert.equal(evalJS('phase({hasPendingApprovals:true,session:{status:"running"}})'),"Needs approval"));
+test("running and completed phases",()=>{assert.equal(evalJS('phase({latestTurn:{state:"running"}})'),"Working");assert.equal(evalJS('phase({latestTurn:{state:"completed"}})'),"Done");});
+test("resolved prompts disappear",()=>assert.equal(evalJS('prompts({activities:[{kind:"approval.requested",sequence:1,payload:{requestId:"a"}},{kind:"approval.resolved",sequence:2,payload:{requestId:"a"}}]}).length'),0));
+test("historical completed threads are not pinned",()=>{assert.equal(evalJS('updateShell({threads:[{id:"old",latestTurn:{state:"completed"}}]});active().length'),0);});
+test("new completion stays pinned",()=>{assert.equal(evalJS('updateShell({threads:[{id:"new",latestTurn:{state:"running"}}]});updateShell({threads:[{id:"new",latestTurn:{state:"completed"}}]});active().length'),1);});

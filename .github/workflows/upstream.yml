@@ -1,0 +1,29 @@
+name: Review upstream updates
+on:
+  schedule:
+    - cron: '17 13 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check original repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          baseline=$(cat UPSTREAM_COMMIT)
+          latest=$(git ls-remote https://github.com/zortos293/T3Notch.git refs/heads/main | cut -f1)
+          test -n "$latest"
+          if [ "$baseline" = "$latest" ]; then
+            echo "Upstream unchanged"
+            exit 0
+          fi
+          title="Review upstream T3Notch changes: $latest"
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search "$title in:title" --json title --jq '.[].title')
+          if printf '%s\n' "$existing" | grep -Fxq "$title"; then exit 0; fi
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "Review https://github.com/zortos293/T3Notch/compare/$baseline...$latest and adapt applicable fixes to Windows. Do not merge the original implementation automatically."

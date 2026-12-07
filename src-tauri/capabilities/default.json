@@ -1,0 +1,10 @@
+{
+  "identifier": "main",
+  "description": "Notch window",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}
