@@ -28,21 +28,22 @@ A Windows-only rewrite of [T3Notch](https://github.com/zortos293/T3Notch) for [T
 | Browser-based visual smoke test and native clipping | Passed |
 | Updater-signed RC2 installer | Built; signature and tamper rejection verified |
 | GitHub CI | [RC2 workflow status](https://github.com/Boom1053/T3Notch/actions/runs/47807690787) |
-| Public GitHub Release | Not published |
+| Public GitHub Release | [Published pre-release](https://github.com/Boom1053/T3Notch/releases/tag/windows-v1.0.0-rc.2) |
 
 ## Download
 
-- [Windows builds on GitHub Actions](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml) — open the latest successful run and download the **T3Notch-Windows-x64** artifact. GitHub sign-in is required; artifacts expire.
-- [RC2 build and artifacts](https://github.com/Boom1053/T3Notch/actions/runs/47807690787) - current release candidate; download once the workflow succeeds.
-- [Download previous RC1 CI artifact](https://github.com/Boom1053/T3Notch/actions/runs/47804022263/artifacts/16053091435) - verified successful build; GitHub sign-in required.
-- [GitHub Releases](https://github.com/Boom1053/T3Notch/releases) — no public Windows release has been published as of this README update.
+[![Download Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4?style=for-the-badge&logo=windows)](https://github.com/Boom1053/T3Notch/releases/download/windows-v1.0.0-rc.2/T3Notch_1.0.0-rc.2_x64-setup.exe)
 
-The CI download is a ZIP containing the Windows build. Extract it before running the setup executable. CI installers are not Authenticode-signed; Windows may display a publisher warning. Verify the source before installing.
+**[Download T3Notch 1.0.0-rc.2 (.exe)](https://github.com/Boom1053/T3Notch/releases/download/windows-v1.0.0-rc.2/T3Notch_1.0.0-rc.2_x64-setup.exe)** | [Release notes and checksums](https://github.com/Boom1053/T3Notch/releases/tag/windows-v1.0.0-rc.2) | [All releases](https://github.com/Boom1053/T3Notch/releases)
+
+Run the installer directly. No ZIP extraction or GitHub sign-in required. The installer is updater-signed, not Authenticode-signed, so Windows may display a publisher warning.
+
+[GitHub Actions builds](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml) remain available for development testing.
 
 ## Getting started
 
 1. Install and start T3 Code on your Windows machine.
-2. Download the Windows x64 build, extract the archive, and run the setup executable.
+2. Download the Windows x64 setup executable from Releases and run it.
 3. Launch T3Notch. It discovers the local T3 Code runtime and displays agent activity.
 4. Hover over the notch to expand it. Use the system tray to open Settings or show the notch.
 5. In Settings, add remote machines using a T3 Code pairing link or code. T3 Connect account sign-in supports machine discovery; cloud relay connections require additional provider authorization.
