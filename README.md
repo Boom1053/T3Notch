@@ -11,7 +11,7 @@ A Windows-only fork of [T3Notch](https://github.com/zortos293/T3Notch), bringing
 
 ## Project status
 
-The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.3.0. Local polling, direct remote pairing, DPAPI-protected remote credentials, agent cards, activity and task lists, approvals, questions, interruption, settings, multi-monitor positioning, launch at login, a quick-start demo, merge watching and the signed updater are implemented. T3 Connect relay compatibility, exact visual and animation parity, full onboarding parity and validation against real T3 Code on all three Windows targets remain outstanding. No public Windows release is available yet.
+The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.4.0. Local polling, direct remote pairing, DPAPI-protected remote credentials, agent cards, activity and task lists, approvals, questions, interruption, settings, multi-monitor positioning, launch at login, a quick-start demo, merge watching and the signed updater are implemented. T3 Connect relay compatibility, exact visual and animation parity, full onboarding parity and validation against real T3 Code on all three Windows targets remain outstanding. No public Windows release is available yet.
 
 ## Target platforms
 
@@ -41,6 +41,17 @@ The overlay requires an interactive Windows session, not Server Core or a Sessio
 ## Installation
 
 To build from source on Windows, install the Rust MSVC toolchain, Node.js, Visual Studio C++ Build Tools and WebView2. Run `npm ci`, `npm run check`, and `npm run build` from the repository root. Future installers and portable builds, if provided, will be published through [GitHub Releases](https://github.com/Boom1053/T3Notch/releases). Inherited macOS release tags are not Windows releases.
+
+## Version 0.4.0 development milestone
+
+- Local session credentials are protected with Windows DPAPI and bound to the discovered T3 environment. Automatic reconnect reuses the verified token, renews rejected credentials, and backs off after connection failures.
+- Reviewed completions persist across launches and access paths; new runs can surface independently. Agent priority follows the upstream awareness ordering.
+- Protocol 2 actions validate thread identity, live run status, and pending request capability before dispatch. Requests that require the main T3 Code interface remain there.
+- Native window resizing uses an eased transition with reduced-motion support. A second T3Notch launch opens the existing instance rather than creating a duplicate.
+- The tray Show command opens the notch even when idle.
+- Local read-only RPC and an isolated WebSocket command roundtrip are covered by tests.
+
+The 0.3.0 NSIS package was produced successfully. A package being built is not proof of successful installation, removal, Authenticode signing, or update delivery. Native T3 Connect sign-in, live remote action verification, Windows 10/Server 2025 runtime testing, and exact visual parity remain outstanding.
 
 ## Version 0.3.0 development milestone
 

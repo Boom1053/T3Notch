@@ -343,6 +343,37 @@ fn crypt(data: &[u8], protect: bool) -> Result<Vec<u8>, String> {
     };
     Ok(result)
 }
+#[derive(Serialize, Deserialize)]
+struct LocalCredential {
+    environment_id: String,
+    token: String,
+}
+pub fn load_local_token(environment_id: &str) -> Result<Option<String>, String> {
+    let p = data_dir()?.join("local-session.dpapi");
+    match std::fs::read(p) {
+        Ok(v) => {
+            let c: LocalCredential = serde_json::from_slice(&crypt(&v, false)?)
+                .map_err(|_| "Invalid local credential vault")?;
+            Ok((c.environment_id == environment_id && !c.token.is_empty()).then_some(c.token))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("Cannot read local credential vault".into()),
+    }
+}
+pub fn save_local_token(environment_id: &str, token: &str) -> Result<(), String> {
+    let p = data_dir()?.join("local-session.dpapi");
+    let t = p.with_extension("tmp");
+    let data = crypt(
+        &serde_json::to_vec(&LocalCredential {
+            environment_id: environment_id.into(),
+            token: token.into(),
+        })
+        .map_err(|_| "Cannot encode local credential")?,
+        true,
+    )?;
+    std::fs::write(&t, data).map_err(|_| "Cannot write local credential")?;
+    std::fs::rename(&t, &p).map_err(|_| "Cannot replace local credential".into())
+}
 pub fn load() -> Result<BTreeMap<String, Remote>, String> {
     let p = data_dir()?.join("machines.dpapi");
     match std::fs::read(p) {

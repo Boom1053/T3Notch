@@ -1,6 +1,6 @@
 [package]
 name = "t3notch"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -21,5 +21,6 @@ winreg = "0.56"
 tauri-plugin-updater = "2"
 semver = "1"
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+tauri-plugin-single-instance = "2.5.5"
 [profile.release]
 strip = true

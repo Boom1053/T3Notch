@@ -140,25 +140,54 @@ async fn connect(api: State<'_, Api>, token: Option<String>) -> Result<Value, St
         }
     }
     let (e, descriptor) = selected.ok_or("Start T3 Code; no local server found")?;
-    let t = match token {
-        Some(t) if !t.trim().is_empty() => t.trim().to_owned(),
-        _ => mint().await?,
+    let environment_id = descriptor["environmentId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Missing local environment identity")?;
+    let manual = token
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| t.trim().to_owned());
+    let automatic = manual.is_none();
+    let mut warning = None;
+    let cached = if automatic {
+        match remote::load_local_token(environment_id) {
+            Ok(t) => t,
+            Err(e) => {
+                warning = Some(e);
+                None
+            }
+        }
+    } else {
+        None
     };
-    let s = Session {
+    let reused = cached.is_some();
+    let mut s = Session {
         endpoint: e,
-        token: t,
+        token: match manual.or(cached) {
+            Some(t) => t,
+            None => mint().await?,
+        },
         remote: None,
         descriptor: descriptor.clone(),
     };
-    let shell = request(
-        &api,
-        &s,
-        s.endpoint.join("api/orchestration/shell").unwrap(),
-        None,
-    )
-    .await?;
+    let url = s.endpoint.join("api/orchestration/shell").unwrap();
+    let shell = match request(&api, &s, url.clone(), None).await {
+        Err(e)
+            if automatic
+                && reused
+                && (e.starts_with("T3 Code returned HTTP 401")
+                    || e.starts_with("T3 Code returned HTTP 403")) =>
+        {
+            s.token = mint().await?;
+            request(&api, &s, url, None).await?
+        }
+        other => other?,
+    };
+    if let Err(e) = remote::save_local_token(environment_id, &s.token) {
+        warning = Some(e);
+    }
     *api.session.lock().await = Some(s);
-    Ok(json!({"descriptor":descriptor,"shell":shell}))
+    Ok(json!({"descriptor":descriptor,"shell":shell,"credentialWarning":warning}))
 }
 async fn session(api: &Api, machine_id: Option<&str>) -> Result<Session, String> {
     if let Some(id) = machine_id.filter(|x| *x != "local") {
@@ -360,6 +389,17 @@ async fn dispatch(
             answers,
             turn_id,
         )?;
+        let mut check_url = s
+            .endpoint
+            .join("api/orchestration/threads/")
+            .map_err(|_| "Invalid thread endpoint")?;
+        check_url
+            .path_segments_mut()
+            .map_err(|_| "Invalid thread path")?
+            .pop_if_empty()
+            .push(&thread_id);
+        let snapshot = request(&api, &s, check_url, None).await?;
+        rpc::validate_command(&command, &snapshot["projection"])?;
         let ticket_url = s
             .endpoint
             .join("api/auth/websocket-ticket/rpc")
@@ -598,6 +638,12 @@ fn main() {
         .build()
         .expect("HTTP client");
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.emit("open-settings", ());
+            }
+        }))
         .manage(Mutex::new(merges::Watcher::default()))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Mutex::new(updates::Updates::default()))
@@ -651,6 +697,7 @@ fn main() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
                             let _ = w.show();
+                            let _ = w.emit("show-notch", ());
                         }
                     }
                     _ => {}

@@ -58,6 +58,61 @@ pub fn command(
     Ok(value)
 }
 
+pub fn validate_command(command: &Value, projection: &Value) -> Result<(), String> {
+    let thread_id = command["threadId"]
+        .as_str()
+        .ok_or("Missing thread identity")?;
+    if projection["thread"]["id"] != thread_id {
+        return Err("Thread identity changed".into());
+    }
+    match command["type"].as_str() {
+        Some("run.interrupt") => {
+            let run_id = command["runId"].as_str().ok_or("Missing run identity")?;
+            let active = projection["runs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| {
+                    r["id"] == run_id
+                        && matches!(
+                            r["status"].as_str(),
+                            Some("preparing" | "starting" | "running" | "waiting")
+                        )
+                });
+            if !active {
+                return Err("Run is no longer active".into());
+            }
+        }
+        Some("runtime-request.respond") => {
+            let id = command["requestId"].as_str().ok_or("Missing request ID")?;
+            let pending = projection["runtimeRequests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|r| r["id"] == id && r["status"] == "pending")
+                .ok_or("Request is no longer pending")?;
+            if pending["responseCapability"]["type"] != "live" {
+                return Err("Respond to this request in T3 Code".into());
+            }
+            if command.get("decision").is_some()
+                && !matches!(
+                    pending["kind"].as_str(),
+                    Some(
+                        "command" | "file-read" | "file-change" | "mcp-elicitation" | "permission"
+                    )
+                )
+            {
+                return Err("Request is not an approval".into());
+            }
+            if command.get("answers").is_some() && pending["kind"] != "user_input" {
+                return Err("Request is not a user question".into());
+            }
+        }
+        _ => return Err("Unsupported command".into()),
+    }
+    Ok(())
+}
+
 fn response(message: &Value, id: &str) -> Option<Result<Value, String>> {
     if message["requestId"] != id || message["_tag"] != "Exit" {
         return None;
@@ -178,6 +233,98 @@ mod tests {
         });
     }
 
+    #[test]
+    fn isolated_websocket_command_roundtrip() {
+        tauri::async_runtime::block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint =
+                Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let expected = command(
+                "thread",
+                "command",
+                "approval",
+                Some("request".into()),
+                Some("decline".into()),
+                None,
+                None,
+            )
+            .unwrap();
+            let copy = expected.clone();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_hdr_async(stream, |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    assert_eq!(request.uri().path(), "/ws");
+                    assert!(request.uri().query().unwrap().contains("orchestrationProtocol=2"));
+                    assert_eq!(request.headers().get("dpop").unwrap(), "test-proof");
+                    Ok(response)
+                }).await.unwrap();
+                let message = socket.next().await.unwrap().unwrap();
+                let request: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                assert_eq!(request["tag"], "orchestration.dispatchCommand");
+                assert_eq!(request["payload"], copy);
+                socket
+                    .send(Message::Text(
+                        json!({"_tag":"Exit","requestId":"unrelated","exit":{"_tag":"Success"}})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                socket.send(Message::Text(json!({"_tag":"Exit","requestId":request["id"],"exit":{"_tag":"Success","value":{"sequence":42}}}).to_string().into())).await.unwrap();
+            });
+            assert_eq!(
+                call(
+                    &endpoint,
+                    "synthetic-ticket",
+                    Some("test-proof"),
+                    "orchestration.dispatchCommand",
+                    expected
+                )
+                .await
+                .unwrap(),
+                json!({"sequence":42})
+            );
+            server.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn command_preflight_rejects_stale_and_wrong_targets() {
+        let mut projection = json!({"thread":{"id":"t"},"runs":[{"id":"r","status":"running"}],
+            "runtimeRequests":[{"id":"p","status":"pending","kind":"permission","responseCapability":{"type":"live"}}]});
+        let interrupt = command("t", "c", "interrupt", None, None, None, Some("r".into())).unwrap();
+        assert!(validate_command(&interrupt, &projection).is_ok());
+        let approval = command(
+            "t",
+            "c",
+            "approval",
+            Some("p".into()),
+            Some("accept".into()),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(validate_command(&approval, &projection).is_ok());
+        let input = command(
+            "t",
+            "c",
+            "input",
+            Some("p".into()),
+            None,
+            Some(json!({"q":"a"})),
+            None,
+        )
+        .unwrap();
+        assert!(validate_command(&input, &projection).is_err());
+        projection["runtimeRequests"][0]["responseCapability"]["type"] = json!("not_resumable");
+        assert!(validate_command(&approval, &projection).is_err());
+        projection["runtimeRequests"][0]["status"] = json!("resolved");
+        assert!(validate_command(&approval, &projection).is_err());
+        projection["runs"][0]["status"] = json!("completed");
+        assert!(validate_command(&interrupt, &projection).is_err());
+        projection["thread"]["id"] = json!("other");
+        assert!(validate_command(&approval, &projection).is_err());
+    }
     #[test]
     fn command_contract() {
         assert_eq!(
