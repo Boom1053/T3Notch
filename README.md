@@ -11,7 +11,7 @@ A Windows-only fork of [T3Notch](https://github.com/zortos293/T3Notch), bringing
 
 ## Project status
 
-The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.8.0. Local polling, direct remote pairing, DPAPI-protected remote credentials, agent cards, activity and task lists, approvals, questions, interruption, settings, multi-monitor positioning, launch at login, a quick-start demo, merge watching and the signed updater are implemented. T3 Connect relay compatibility, exact visual and animation parity, full onboarding parity and validation against real T3 Code on all three Windows targets remain outstanding. No public Windows release is available yet.
+The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.9.0. Local polling, direct remote pairing, DPAPI-protected remote credentials, agent cards, activity and task lists, approvals, questions, interruption, settings, multi-monitor positioning, launch at login, a quick-start demo, merge watching and the signed updater are implemented. T3 Connect relay compatibility, exact visual and animation parity, full onboarding parity and validation against real T3 Code on all three Windows targets remain outstanding. No public Windows release is available yet.
 
 ## Target platforms
 
@@ -41,6 +41,15 @@ The overlay requires an interactive Windows session, not Server Core or a Sessio
 ## Installation
 
 To build from source on Windows, install the Rust MSVC toolchain, Node.js, Visual Studio C++ Build Tools and WebView2. Run `npm ci`, `npm run check`, and `npm run build` from the repository root. Future installers and portable builds, if provided, will be published through [GitHub Releases](https://github.com/Boom1053/T3Notch/releases). Inherited macOS release tags are not Windows releases.
+
+## Version 0.9.0 development milestone
+
+- Directly paired and relay-connected environment sessions can renew their own DPoP-bound access tokens before expiration using the server's supported renewal grant. The isolated real-server test exercises renewal, followed by authenticated reads and disposable thread commands.
+- Renewal is serialized and checks the stored credential identity before persisting replacements, preventing an in-flight operation from overwriting a newly paired machine.
+- Agent deck status dots, phase colors, elapsed-time labels, section dividers and virtual notch sizing follow the upstream view constants.
+- The signed release workflow exercises the updater's manifest and download path against a private loopback fixture, including tampered installer rejection. Production update discovery remains HTTPS-only.
+
+The live relay still requires an authorized Clerk template JWT; no attempt is made to extract credentials from T3 Code. Live provider approval/question/interrupt and production GitHub update delivery remain outstanding. Cross-version Windows runtime verification remains deferred.
 
 ## Version 0.8.0 development milestone
 

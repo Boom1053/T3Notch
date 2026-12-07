@@ -29,6 +29,95 @@ pub struct Remote {
     pub expires_at: i64,
 }
 impl Remote {
+    pub fn same_credential(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.endpoint == other.endpoint
+            && self.token == other.token
+            && self.key == other.key
+    }
+    /// Renew only this application's own DPoP-bound environment session.
+    /// The server rejects expired/revoked sessions; no bootstrap credentials are retained.
+    pub async fn renew(&self, client: &Client) -> Result<Self, String> {
+        let endpoint = canonical(&self.endpoint)?;
+        if endpoint.as_str() != self.endpoint {
+            return Err("Remote endpoint changed".into());
+        }
+        if self.expires_at <= chrono::Utc::now().timestamp() {
+            return Err("Remote session expired; pair again".into());
+        }
+        if descriptor(client, &endpoint).await?["environmentId"] != self.id {
+            return Err("Remote environment identity changed".into());
+        }
+        let url = endpoint
+            .join("oauth/token")
+            .map_err(|_| "Invalid renewal endpoint")?;
+        let bytes = B64.decode(&self.key).map_err(|_| "Invalid stored key")?;
+        let key = SigningKey::from_slice(&bytes).map_err(|_| "Invalid stored key")?;
+        let fields = [
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            ("subject_token", self.token.as_str()),
+            (
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+            (
+                "requested_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+        ];
+        let response = client
+            .post(url.clone())
+            .header("DPoP", proof(&key, "POST", &url, None))
+            .form(&fields)
+            .send()
+            .await
+            .map_err(|_| "Remote session renewal unavailable")?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Remote session renewal returned HTTP {}",
+                response.status().as_u16()
+            ));
+        }
+        let res: Value = response
+            .json()
+            .await
+            .map_err(|_| "Invalid session renewal response")?;
+        let mut scopes: Vec<_> = res["scope"]
+            .as_str()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
+        scopes.sort_unstable();
+        if res["token_type"] != "DPoP"
+            || res["issued_token_type"] != "urn:ietf:params:oauth:token-type:access_token"
+            || scopes != ["orchestration:operate", "orchestration:read"]
+        {
+            return Err("Unexpected renewed session permissions or type".into());
+        }
+        let mut renewed = self.clone();
+        renewed.token = res["access_token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing renewed session token")?
+            .to_owned();
+        let expiry = res["expires_in"]
+            .as_i64()
+            .filter(|n| *n > 0)
+            .ok_or("Invalid renewed session expiration")?;
+        renewed.expires_at = chrono::Utc::now().timestamp().saturating_add(expiry);
+        let verify = endpoint.join("api/auth/session").unwrap();
+        renewed
+            .authorize("GET", &verify, client.get(verify.clone()))?
+            .send()
+            .await
+            .map_err(|_| "Renewed session verification failed")?
+            .error_for_status()
+            .map_err(|_| "Renewed session rejected")?;
+        Ok(renewed)
+    }
     pub fn public(&self) -> Value {
         json!({"id":self.id,"label":self.label,"endpoint":self.endpoint,"enabled":self.enabled,"expiresAt":self.expires_at,"insecureHttp":self.insecure_http})
     }

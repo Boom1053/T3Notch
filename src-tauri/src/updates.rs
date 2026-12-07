@@ -147,6 +147,116 @@ mod tests {
         assert!(public.verify(&corrupt, &signature, true).is_err());
     }
     #[test]
+    fn signed_updater_download_roundtrip() {
+        if std::env::var_os("T3NOTCH_SIGNED_SMOKE").is_none() {
+            return;
+        }
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let key = config["plugins"]["updater"]["pubkey"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bundle/nsis");
+        let name = format!("T3Notch_{}_x64-setup.exe", env!("CARGO_PKG_VERSION"));
+        let bytes = std::fs::read(root.join(&name)).unwrap();
+        let mut manifest: Value =
+            serde_json::from_slice(&std::fs::read(root.join("latest.json")).unwrap()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        manifest["platforms"]["windows-x86_64"]["url"] =
+            json!(format!("http://{address}/installer.exe"));
+        let body = serde_json::to_vec(&manifest).unwrap();
+        let expected = bytes.clone();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(25);
+            let mut downloads = 0;
+            while downloads < 2 && std::time::Instant::now() < deadline {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(v) => v,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(e) => panic!("test listener: {e}"),
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                drop(reader);
+                let path = first.split_whitespace().nth(1).unwrap_or("");
+                let mut corrupt = Vec::new();
+                let (content, kind) = if path == "/latest.json" {
+                    (&body, "application/json")
+                } else if path == "/installer.exe" {
+                    downloads += 1;
+                    if downloads == 2 {
+                        corrupt.extend_from_slice(&bytes);
+                        corrupt[0] ^= 1;
+                        (&corrupt, "application/octet-stream")
+                    } else {
+                        (&bytes, "application/octet-stream")
+                    }
+                } else {
+                    panic!("unexpected update request")
+                };
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",content.len()).unwrap();
+                stream.write_all(content).unwrap();
+            }
+            assert_eq!(downloads, 2);
+        });
+        let app = mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().pubkey(key).build())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        tauri::async_runtime::block_on(async {
+            // HTTP is permitted only in this debug-only isolated test; production
+            // update discovery still uses the fixed HTTPS GitHub release feed.
+            let update = app
+                .updater_builder()
+                .endpoints(vec![format!("http://{address}/latest.json")
+                    .parse()
+                    .unwrap()])
+                .unwrap()
+                .target("windows-x86_64")
+                .version_comparator(|_, remote| {
+                    remote.version.to_string() == env!("CARGO_PKG_VERSION")
+                })
+                .build()
+                .unwrap()
+                .check()
+                .await
+                .expect("Updater manifest check failed")
+                .expect("No test update found");
+            let got = update
+                .download(|_, _| {}, || {})
+                .await
+                .expect("Signed updater download rejected");
+            assert_eq!(got, expected);
+            assert!(
+                update.download(|_, _| {}, || {}).await.is_err(),
+                "Tampered updater download was accepted"
+            );
+        });
+        server.join().unwrap();
+    }
+    #[test]
     fn ignores_inherited_tags() {
         let r = json!({"draft":false,"prerelease":false,"tag_name":"v9.0.0","assets":[{"name":"latest.json"}]});
         assert!(release_tag(&r, true, &Version::parse("0.2.0").unwrap()).is_none());

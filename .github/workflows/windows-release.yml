@@ -35,7 +35,7 @@ jobs:
       - name: Verify signed installer and reject tampered bytes
         env:
           T3NOTCH_SIGNED_SMOKE: '1'
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml signed_installer_integrity
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml signed_
       - uses: actions/upload-artifact@v4
         with:
           name: signed-windows-release

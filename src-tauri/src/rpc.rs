@@ -274,6 +274,10 @@ mod tests {
             let r = crate::remote::pair(&client, endpoint.as_str(), Some(&code), false)
                 .await
                 .expect("Isolated T3 remote pairing failed");
+            let r = r
+                .renew(&client)
+                .await
+                .expect("Real DPoP environment session renewal failed");
             let shell_url = endpoint.join("api/orchestration/shell").unwrap();
             let shell: Value = r
                 .authorize(

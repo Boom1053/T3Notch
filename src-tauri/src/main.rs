@@ -26,6 +26,7 @@ struct Api {
     relay_session: Mutex<Option<remote::connect_session::ConnectSession>>,
     oauth_pending: Mutex<Option<remote::oauth::Pending>>,
     poll_health: Mutex<BTreeMap<String, PollHealth>>,
+    renewal_lock: Mutex<()>,
 }
 #[derive(Clone)]
 struct PollHealth {
@@ -469,8 +470,34 @@ async fn world(api: State<'_, Api>) -> Result<Value, String> {
             }
         }
         let mut current = s.clone();
+        if s.remote.as_ref().is_some_and(|r| r.expires_at <= Utc::now().timestamp() + 300) {
+            let _renewal=api.renewal_lock.lock().await;
+            if let Ok(latest)=session(api,Some(id)).await {
+                current=latest;
+                if let Some(old)=current.remote.as_ref().filter(|r|r.expires_at>Utc::now().timestamp()&&r.expires_at<=Utc::now().timestamp()+300) {
+                    if let Ok(Ok(mut renewed))=tokio::time::timeout(Duration::from_secs(8),old.renew(&api.client)).await {
+                        let mut g=api.remotes.lock().await;
+                        if let Ok(mut next)=g.as_ref().cloned() {
+                            if let Some(stored)=next.get(id).filter(|r|r.enabled&&r.same_credential(old)) {
+                                renewed.enabled=stored.enabled;
+                                next.insert(id.clone(),renewed.clone());
+                                if remote::save(&next).is_ok() {
+                                    *g=Ok(next);
+                                    if let Ok(s)=remote_session(renewed){current=s;}
+                                } else {
+                                    // The server may have rotated the old token already. Keep the
+                                    // newly authorized session in memory and surface persistence failure.
+                                    *g=Ok(next);
+                                    return json!({"id":id,"descriptor":s.descriptor,"error":"Renewed credential could not be saved; retry after fixing the Windows vault"});
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if id.starts_with("relay:")
-            && s.remote
+            && current.remote
                 .as_ref()
                 .is_some_and(|r| r.expires_at <= Utc::now().timestamp() + 60)
         {
@@ -501,8 +528,8 @@ async fn world(api: State<'_, Api>) -> Result<Value, String> {
                 let mut next = g.as_ref().map_err(Clone::clone)?.clone();
                 let old = next
                     .get(id)
-                    .filter(|r| r.enabled)
-                    .ok_or("Machine disabled")?;
+                    .filter(|r| r.enabled && current.remote.as_ref().is_some_and(|c|r.same_credential(c)))
+                    .ok_or("Machine changed during renewal")?;
                 renewed.enabled = old.enabled;
                 next.insert(id.clone(), renewed.clone());
                 remote::save(&next)?;
@@ -913,6 +940,7 @@ fn main() {
             relay_session: Mutex::new(None),
             oauth_pending: Mutex::new(None),
             poll_health: Mutex::new(BTreeMap::new()),
+            renewal_lock: Mutex::new(()),
         })
         .invoke_handler(tauri::generate_handler![
             connect,
