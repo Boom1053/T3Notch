@@ -2,7 +2,7 @@
 const {core:{invoke},event:{listen,emitTo}}=window.__TAURI__;
 const panel=document.getElementById("panel"),message=document.getElementById("message"),mode=document.body.dataset.mode;
 const defaults={expandOnAttention:true,soundOnAttention:true,keepFinishedUntilReviewed:true,celebrateMilestones:true,confetti:true,watchMerges:true,askForgeForMerges:true,activityRows:5,taskRows:5,displayName:"",openInDesktopApp:true,automaticUpdates:true,automaticDownload:true,includePrereleases:false};
-let prefs={...defaults},version="",profiles=[],displays=[],startup=false,relay={configured:false,active:false,environments:[]},update={status:"unchecked"},busy=false,localConnected=false,notesOpen=false;
+let prefs={...defaults},version="",profiles=[],displays=[],startup=false,relay={configured:false,active:false,environments:[]},update={status:"unchecked"},busy=false,localConnected=false,notesOpen=false,machineHealth=new Map();
 try{Object.assign(prefs,JSON.parse(localStorage.getItem("settings")||"{}"));}catch{}
 function el(tag,txt,cls){const e=document.createElement(tag);if(txt!==undefined)e.textContent=String(txt);if(cls)e.className=cls;return e;}
 function add(p,...nodes){p.append(...nodes.filter(Boolean));return p;}
@@ -15,7 +15,7 @@ function group(title,...items){return add(el("section",undefined,"group"),el("h2
 function save(key,value){prefs[key]=value;try{localStorage.setItem("settings",JSON.stringify(prefs));}catch{}notify("preferences",{...prefs}).catch(report);renderSettings();}
 function toggle(title,detail,key,disabled=false){const i=el("input",undefined,"switch");i.type="checkbox";i.checked=!!prefs[key];i.disabled=disabled;i.setAttribute("aria-label",title);i.onchange=()=>save(key,i.checked);return setting(title,detail,i);}
 function stepper(title,detail,key){const n=Number(prefs[key]);const minus=button("-",()=>save(key,Math.max(3,n-1))),plus=button("+",()=>save(key,Math.min(8,n+1)));minus.disabled=n<=3;plus.disabled=n>=8;minus.setAttribute("aria-label","Fewer "+title);plus.setAttribute("aria-label","More "+title);return setting(title,detail,add(el("div",undefined,"stepper"),minus,el("span",n),plus));}
-async function refreshMachines(){profiles=await invoke("machines");const data=await invoke("world");localConnected=(data.machines||[]).some(m=>m.id==="local"&&m.shell);}
+async function refreshMachines(){profiles=await invoke("machines");const data=await invoke("world");localConnected=(data.machines||[]).some(m=>m.id==="local"&&m.shell);machineHealth=new Map((data.machines||[]).map(m=>[m.id,m]));}
 function renderSettings(){
  if(mode!=="settings")return;
  const oldScroll=window.scrollY;panel.replaceChildren();
@@ -38,7 +38,7 @@ function renderSettings(){
  const machines=group("Machines",el("p",localConnected?"Local - Connected":"Local - Not connected","status "+(localConnected?"ok":"bad")));
  for(const m of profiles){const enabled=el("input",undefined,"switch");enabled.type="checkbox";enabled.checked=m.enabled;enabled.onchange=()=>task(async()=>{await invoke("machine_change",{id:m.id,enabled:enabled.checked,remove:false});await refreshMachines();notify("refresh").catch(report);});const expiry=m.expiresAt&&m.expiresAt*1000<=Date.now()?" - Pair again":"";
   const remove=button("Remove",()=>{if(confirm("Remove "+m.label+"?"))task(async()=>{await invoke("machine_change",{id:m.id,enabled:null,remove:true});await refreshMachines();notify("refresh").catch(report);});});
-  add(machines,add(el("div",undefined,"machine"),setting(m.label+expiry,m.endpoint,add(el("div",undefined,"row"),enabled,remove))));}
+  add(machines,add(el("div",undefined,"machine"),setting(m.label+expiry,m.endpoint+" | "+(!m.enabled?"Disabled":machineHealth.get(m.id)?.shell?"Connected":machineHealth.get(m.id)?.error||"Checking connection"),add(el("div",undefined,"row"),enabled,remove))));}
  const link=el("input");link.type="password";link.placeholder="Pairing link or backend URL";link.autocomplete="off";
  const code=el("input");code.type="password";code.placeholder="Pairing code (advanced)";code.autocomplete="off";
  const insecure=el("input");insecure.type="checkbox";const insecureLabel=add(el("label",undefined,"row"),insecure,el("span","Allow unencrypted HTTP for this machine"));

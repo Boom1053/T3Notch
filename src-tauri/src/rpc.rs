@@ -195,6 +195,72 @@ pub async fn call(
 mod tests {
     use super::*;
     #[test]
+    fn live_isolated_remote_pairing() {
+        let Some(port) = std::env::var("T3NOTCH_TEST_REMOTE_PORT").ok() else {
+            return;
+        };
+        let code = std::env::var("T3NOTCH_TEST_PAIR_CODE").expect("Missing isolated pairing code");
+        tauri::async_runtime::block_on(async {
+            let endpoint = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(8))
+                .build()
+                .unwrap();
+            let r = crate::remote::pair(&client, endpoint.as_str(), Some(&code), false)
+                .await
+                .expect("Isolated T3 remote pairing failed");
+            let shell_url = endpoint.join("api/orchestration/shell").unwrap();
+            let shell: Value = r
+                .authorize(
+                    "GET",
+                    &shell_url,
+                    client
+                        .get(shell_url.clone())
+                        .header("x-t3-orchestration-protocol", "2"),
+                )
+                .unwrap()
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(shell["schemaVersion"], 2);
+            let ticket_url = endpoint.join("api/auth/websocket-ticket/rpc").unwrap();
+            let ticket_response = r
+                .authorize("POST", &ticket_url, client.post(ticket_url.clone()))
+                .unwrap()
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                ticket_response.status().is_success(),
+                "DPoP ticket status {}",
+                ticket_response.status()
+            );
+            let data: Value = ticket_response.json().await.unwrap();
+            let ticket = data["ticket"].as_str().expect("Missing isolated ticket");
+            let proof = r
+                .websocket_proof(&endpoint.join("ws").unwrap(), ticket)
+                .unwrap();
+            let result = call(
+                &endpoint,
+                ticket,
+                Some(&proof),
+                "orchestration.getThreadTitles",
+                json!({"threadIds":[]}),
+            )
+            .await
+            .expect("Isolated DPoP RPC failed");
+            assert!(result.is_object());
+        });
+    }
+
+    #[test]
     fn live_read_only_rpc() {
         if std::env::var_os("T3NOTCH_LIVE_TEST").is_none() {
             return;

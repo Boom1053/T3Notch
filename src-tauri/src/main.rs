@@ -24,6 +24,16 @@ struct Api {
     session: Mutex<Option<Session>>,
     remotes: Mutex<Result<BTreeMap<String, remote::Remote>, String>>,
     relay_session: Mutex<Option<remote::connect_session::ConnectSession>>,
+    poll_health: Mutex<BTreeMap<String, PollHealth>>,
+}
+#[derive(Clone)]
+struct PollHealth {
+    failures: u32,
+    retry: std::time::Instant,
+    error: String,
+}
+fn retry_delay(failures: u32) -> Duration {
+    Duration::from_secs((1u64 << failures.min(5)).min(30))
 }
 #[derive(Clone)]
 struct Session {
@@ -31,6 +41,13 @@ struct Session {
     token: String,
     remote: Option<remote::Remote>,
     descriptor: Value,
+}
+#[cfg(test)]
+#[test]
+fn remote_poll_backoff_is_bounded() {
+    assert_eq!(retry_delay(1), Duration::from_secs(2));
+    assert_eq!(retry_delay(3), Duration::from_secs(8));
+    assert_eq!(retry_delay(u32::MAX), Duration::from_secs(30));
 }
 fn endpoint(port: u16) -> Url {
     Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap()
@@ -116,11 +133,14 @@ async fn mint() -> Result<String, String> {
 }
 #[tauri::command]
 async fn connect(api: State<'_, Api>, token: Option<String>) -> Result<Value, String> {
-    let mut ports = vec![3773];
+    let mut ports = Vec::new();
     if let Some(p) = runtime_port() {
-        if p != 3773 {
+        if p != 0 {
             ports.push(p);
         }
+    }
+    if !ports.contains(&3773) {
+        ports.push(3773);
     }
     let mut selected = None;
     for p in ports {
@@ -236,10 +256,13 @@ async fn pair_machine(
     code: Option<String>,
     insecure: bool,
 ) -> Result<Value, String> {
-    let r = remote::pair(&api.client, &link, code.as_deref(), insecure).await?;
-    let result = r.public();
+    let mut r = remote::pair(&api.client, &link, code.as_deref(), insecure).await?;
     let mut g = api.remotes.lock().await;
     let mut next = g.as_ref().map_err(Clone::clone)?.clone();
+    if let Some(previous) = next.get(&r.id) {
+        r.enabled = previous.enabled;
+    }
+    let result = r.public();
     next.insert(r.id.clone(), r);
     remote::save(&next)?;
     *g = Ok(next);
@@ -328,17 +351,51 @@ async fn world(api: State<'_, Api>) -> Result<Value, String> {
         Err(e) => vault_error = Some(e.clone()),
     }
     let api = &*api;
+    {
+        let mut health = api.poll_health.lock().await;
+        health.retain(|id, _| sessions.iter().any(|(key, _)| key == id));
+    }
     let values = futures_util::future::join_all(sessions.iter().map(|(id, s)| async move {
-        match request(
-            &api,
-            s,
-            s.endpoint.join("api/orchestration/shell").unwrap(),
-            None,
+        let remote = id != "local";
+        let previous = api.poll_health.lock().await.get(id).cloned();
+        if remote {
+            if let Some(h) = previous
+                .as_ref()
+                .filter(|h| h.retry > std::time::Instant::now())
+            {
+                return json!({"id":id,"descriptor":s.descriptor,"error":h.error,"retrying":true});
+            }
+        }
+        let result = tokio::time::timeout(
+            Duration::from_secs(if remote { 3 } else { 8 }),
+            request(
+                api,
+                s,
+                s.endpoint.join("api/orchestration/shell").unwrap(),
+                None,
+            ),
         )
         .await
-        {
-            Ok(shell) => json!({"id":id,"descriptor":s.descriptor,"shell":shell}),
-            Err(error) => json!({"id":id,"descriptor":s.descriptor,"error":error}),
+        .unwrap_or_else(|_| Err("T3 Code request timed out".into()));
+        match result {
+            Ok(shell) => {
+                api.poll_health.lock().await.remove(id);
+                json!({"id":id,"descriptor":s.descriptor,"shell":shell})
+            }
+            Err(error) => {
+                if remote {
+                    let failures = previous.map(|h| h.failures).unwrap_or(0).saturating_add(1);
+                    api.poll_health.lock().await.insert(
+                        id.clone(),
+                        PollHealth {
+                            failures,
+                            retry: std::time::Instant::now() + retry_delay(failures),
+                            error: error.clone(),
+                        },
+                    );
+                }
+                json!({"id":id,"descriptor":s.descriptor,"error":error})
+            }
         }
     }))
     .await;
@@ -700,6 +757,7 @@ fn main() {
             session: Mutex::new(None),
             remotes: Mutex::new(remote::load()),
             relay_session: Mutex::new(None),
+            poll_health: Mutex::new(BTreeMap::new()),
         })
         .invoke_handler(tauri::generate_handler![
             connect,

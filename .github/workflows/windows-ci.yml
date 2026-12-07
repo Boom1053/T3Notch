@@ -21,6 +21,11 @@ jobs:
       - run: node --test Tests/windows.test.cjs
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: npm run build
+      - name: Install and uninstall smoke test
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          ./Tests/installer-smoke.ps1 -Installer "src-tauri/target/release/bundle/nsis/T3Notch_${version}_x64-setup.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: T3Notch-Windows-x64

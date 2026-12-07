@@ -11,7 +11,7 @@ A Windows-only fork of [T3Notch](https://github.com/zortos293/T3Notch), bringing
 
 ## Project status
 
-The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.5.0. Local polling, direct remote pairing, DPAPI-protected remote credentials, agent cards, activity and task lists, approvals, questions, interruption, settings, multi-monitor positioning, launch at login, a quick-start demo, merge watching and the signed updater are implemented. T3 Connect relay compatibility, exact visual and animation parity, full onboarding parity and validation against real T3 Code on all three Windows targets remain outstanding. No public Windows release is available yet.
+The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.6.0. Local polling, direct remote pairing, DPAPI-protected remote credentials, agent cards, activity and task lists, approvals, questions, interruption, settings, multi-monitor positioning, launch at login, a quick-start demo, merge watching and the signed updater are implemented. T3 Connect relay compatibility, exact visual and animation parity, full onboarding parity and validation against real T3 Code on all three Windows targets remain outstanding. No public Windows release is available yet.
 
 ## Target platforms
 
@@ -41,6 +41,20 @@ The overlay requires an interactive Windows session, not Server Core or a Sessio
 ## Installation
 
 To build from source on Windows, install the Rust MSVC toolchain, Node.js, Visual Studio C++ Build Tools and WebView2. Run `npm ci`, `npm run check`, and `npm run build` from the repository root. Future installers and portable builds, if provided, will be published through [GitHub Releases](https://github.com/Boom1053/T3Notch/releases). Inherited macOS release tags are not Windows releases.
+
+## Version 0.6.0 development milestone
+
+- Direct machine pairing, DPoP-authenticated shell polling, WebSocket ticket issuance and read-only RPC tested against a real isolated T3 Code v0.1.14 server.
+- NSIS install/uninstall smoke test passed on Windows 11 for v0.5.0; binary and uninstall registration were checked and the existing encrypted local credential file was unchanged. CI and signed-release workflows now require this test.
+- Remote failures have bounded reconnect backoff, and Settings show each machine's actual connection status. Re-pairing preserves the enable/disable preference.
+- Local discovery prefers the runtime's configured port; agent cards group by machine identity and project identity rather than their labels. Timing labels reflect the agent phase.
+- Optional public relay configuration can be baked into a build or supplied at runtime.
+
+Run the isolated live remote test from the repository root with `powershell -NoProfile -File Tests/live-remote-smoke.ps1` (requires the T3 CLI). It starts a separate temporary loopback server, does not use existing paired machine credentials, and shuts down the test server afterward. The installer smoke test refuses to overwrite an existing installation and never requests app-data removal.
+
+### Stable-release gates
+
+Direct local and remote read-only connectivity are verified on Windows 11. The remaining gates are live approval, question and interrupt behavior on disposable agent runs; native T3 Connect account authorization and relay failover; exact visual comparison; runtime verification on Windows 10 and Windows Server 2025 Desktop Experience; and a signed update roundtrip using the authorized release signing key. An unsigned build is not an Authenticode-signed release. No stable release is claimed until these gates are satisfied.
 
 ## Version 0.5.0 development milestone
 

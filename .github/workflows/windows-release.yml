@@ -26,6 +26,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run build -- --config src-tauri/tauri.release.conf.json
+      - name: Install and uninstall smoke test
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          ./Tests/installer-smoke.ps1 -Installer "src-tauri/target/release/bundle/nsis/T3Notch_${version}_x64-setup.exe"
       - run: node release-manifest.cjs
       - uses: actions/upload-artifact@v4
         with:

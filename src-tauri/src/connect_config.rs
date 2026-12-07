@@ -9,12 +9,22 @@ pub struct ConnectConfig {
 
 impl ConnectConfig {
     pub fn from_environment() -> Result<Self, String> {
-        let key = std::env::var("T3CODE_CLERK_PUBLISHABLE_KEY")
-            .map_err(|_| "T3 Connect public configuration is unavailable")?;
-        let template = std::env::var("T3CODE_CLERK_JWT_TEMPLATE")
-            .map_err(|_| "T3 Connect public configuration is unavailable")?;
-        let relay = std::env::var("T3CODE_RELAY_URL")
-            .map_err(|_| "T3 Connect public configuration is unavailable")?;
+        fn configured(name: &str, baked: Option<&str>) -> Result<String, String> {
+            std::env::var(name)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| baked.filter(|v| !v.trim().is_empty()).map(str::to_owned))
+                .ok_or_else(|| "T3 Connect public configuration is unavailable".into())
+        }
+        let key = configured(
+            "T3CODE_CLERK_PUBLISHABLE_KEY",
+            option_env!("T3CODE_CLERK_PUBLISHABLE_KEY"),
+        )?;
+        let template = configured(
+            "T3CODE_CLERK_JWT_TEMPLATE",
+            option_env!("T3CODE_CLERK_JWT_TEMPLATE"),
+        )?;
+        let relay = configured("T3CODE_RELAY_URL", option_env!("T3CODE_RELAY_URL"))?;
         Self::parse(&key, &template, &relay)
     }
 
