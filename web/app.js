@@ -59,6 +59,8 @@ function markReviewed(t){state.reviewed.add(completionKey(t));if(!state.demo){st
 const phasePriority={"Needs approval":50,"Needs input":40,"Failed":30,"Working":20,"Starting":10,"Done":5};
 function active(){return (state.shell?.threads||[]).filter(t=>!t.archivedAt&&!t.settledAt&&!t.deletedAt&&phase(t)&&(phase(t)!=="Done"||(prefs.keepFinishedUntilReviewed&&(t.latestTurn?.turnId||t.latestTurn?.completedAt||state.completed.has(t.id))&&!state.reviewed.has(completionKey(t))))).sort((a,b)=>(phasePriority[phase(b)]||0)-(phasePriority[phase(a)]||0));}
 function updateShell(s){
+ const previous=state.shell?.threads?.find(t=>t.id===state.focused),incoming=s.threads?.find(t=>t.id===state.focused);
+ if(previous&&incoming&&previous.machineId!==incoming.machineId)state.detail=null;
  state.shell=s;
  for(const t of s.threads||[]){const p=phase(t);if(p&&p!=="Done"){state.seenActive.add(t.id);state.completed.delete(t.id);}else if(p==="Done"&&state.seenActive.has(t.id)){state.completed.add(t.id);state.seenActive.delete(t.id);if(prefs.celebrateMilestones)celebrate("Turn complete",t.title);}}
  const rows=active();const priority=rows.find(t=>t.hasPendingApprovals||t.hasPendingUserInput);
@@ -171,7 +173,7 @@ function render(force=false){
  $("clock").textContent=elapsed(t);$("count").textContent=state.demo?"Demo":rows.length>1?rows.length:"";
  const width=expanded?Math.max(470,Math.min(rows.length,3)*152+(Math.min(rows.length,3)-1)*7+32)+28:436;
  const detailKey=state.detail?.activities?.map(x=>[x.id,x.kind,x.summary,x.payload])||[];
- const key=JSON.stringify([state.connected,expanded,state.settings,rows.map(x=>[x.id,x.title,phase(x),x.branch,x.latestTurn?.turnId]),t?.id,detailKey,state.error,state.promptBusy,state.milestone,prefs,state.profiles,state.machineErrors,state.update,state.demo?.step]);
+ const key=JSON.stringify([state.connected,expanded,state.settings,rows.map(x=>[x.id,x.machineId,x.title,phase(x),x.branch,x.latestTurn?.turnId]),t?.id,detailKey,state.error,state.promptBusy,state.milestone,prefs,state.profiles,state.machineErrors,state.update,state.demo?.step]);
  if(force||key!==state.lastRender){state.lastRender=key;
   if(state.settings){if(!content.querySelector("#settings-panel")||force){content.replaceChildren(settingsView());}}
   else if(!state.connected){if(!content.querySelector("#token")){content.replaceChildren();const token=el("input");token.id="token";token.type="password";token.placeholder="Bearer token (optional)";const copy=btn("Copy command",async()=>{try{await navigator.clipboard.writeText("t3 auth session issue --token-only");copy.textContent="Copied";}catch{state.error="Run t3 auth session issue --token-only in your terminal.";render(true);}});append(content,el("h2","Connect to T3 Code"),el("p","Start T3 Code on this machine, then connect. You can also paste a bearer token." ,"subtle"),token,append(el("div",undefined,"buttons"),btn("Connect",()=>connect(token.value),true),copy),append(el("div",undefined,"buttons"),btn("Quick start",openWalkthrough),btn("Settings",openSettings)));}}
@@ -292,9 +294,10 @@ async function testDemoConnection(){const d=state.demo;if(!d||d.testing)return;d
 function endDemo(){const d=state.demo;if(!d)return;Object.assign(state,d.old);state.demo=null;state.force=false;state.milestone=null;state.error="";try{localStorage.setItem("quick-start-seen","1");}catch{}render(true);poll(true);}
 function combine(machines){
  const result={threads:[],projects:[]};const seen=new Set();
- for(const m of machines.filter(x=>x.shell)){
+ const priority=m=>m.id==="local"?0:m.id.startsWith("relay:")?2:1;
+ for(const m of machines.filter(x=>x.shell).sort((a,b)=>priority(a)-priority(b))){
   const environment=m.descriptor?.environmentId||m.id;if(seen.has(environment))continue;seen.add(environment);
-  const prefix=m.id+":";
+  const prefix=encodeURIComponent(environment)+":";
   const label=m.descriptor?.label||m.id;
   const platform=[m.descriptor?.platform?.os,m.descriptor?.platform?.arch].filter(Boolean).join(" · ");
   for(const p of m.shell.projects||[])result.projects.push({...p,id:prefix+p.id});
@@ -304,7 +307,7 @@ function combine(machines){
 }
 let nextLocalAttempt=0,localFailures=0;
 const detailCache=new Map();
-function detailCacheKey(t,m){return JSON.stringify([t.id,t.latestTurn?.turnId||"",m?.shell?.snapshotSequence??null]);}
+function detailCacheKey(t,m){return JSON.stringify([t.id,t.machineId||"",t.latestTurn?.turnId||"",m?.shell?.snapshotSequence??null]);}
 async function connect(token){
  if(state.demo||state.busy)return;state.busy=true;
  try{const data=await invoke("connect",{token:token||null});state.localConnected=true;state.connected=true;state.descriptor=data.descriptor;state.localError=data.credentialWarning||"";localFailures=0;}

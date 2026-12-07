@@ -11,7 +11,7 @@ A Windows-only fork of [T3Notch](https://github.com/zortos293/T3Notch), bringing
 
 ## Project status
 
-The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.6.0. Local polling, direct remote pairing, DPAPI-protected remote credentials, agent cards, activity and task lists, approvals, questions, interruption, settings, multi-monitor positioning, launch at login, a quick-start demo, merge watching and the signed updater are implemented. T3 Connect relay compatibility, exact visual and animation parity, full onboarding parity and validation against real T3 Code on all three Windows targets remain outstanding. No public Windows release is available yet.
+The Windows rewrite is in development. This project targets Windows exclusively and will not maintain the original macOS application. The initial Windows implementation is under active development; feature parity and compatibility have not yet been validated. The current development version is 0.7.0. Local polling, direct remote pairing, DPAPI-protected remote credentials, agent cards, activity and task lists, approvals, questions, interruption, settings, multi-monitor positioning, launch at login, a quick-start demo, merge watching and the signed updater are implemented. T3 Connect relay compatibility, exact visual and animation parity, full onboarding parity and validation against real T3 Code on all three Windows targets remain outstanding. No public Windows release is available yet.
 
 ## Target platforms
 
@@ -41,6 +41,17 @@ The overlay requires an interactive Windows session, not Server Core or a Sessio
 ## Installation
 
 To build from source on Windows, install the Rust MSVC toolchain, Node.js, Visual Studio C++ Build Tools and WebView2. Run `npm ci`, `npm run check`, and `npm run build` from the repository root. Future installers and portable builds, if provided, will be published through [GitHub Releases](https://github.com/Boom1053/T3Notch/releases). Inherited macOS release tags are not Windows releases.
+
+## Version 0.7.0 development milestone
+
+- Independent T3 Connect OAuth device authorization using the upstream public provider configuration; the user approves sign-in in their browser. T3Notch stores only its own access and refresh credentials using Windows DPAPI, not another application's saved login.
+- Native sign-in, cancellation, machine discovery, refresh and sign-out controls in Settings. Signing out removes T3 Connect access paths but leaves directly paired machines intact.
+- Direct and relay endpoints can coexist for the same environment. A healthy local/direct path is preferred; an available relay path can take over when the preferred path is unavailable. Logical thread identity and review state survive path changes, and cached details are scoped to the selected route.
+- Expiring relay machine sessions can renew using the authorized account. Relay threads open through the hosted T3 Code application; local Beta and Nightly desktop executable detection is supported.
+- Real isolated T3 Code interoperability smoke test includes creating and deleting a disposable unused thread over authenticated WebSocket RPC, without starting a model or touching existing projects.
+- Signed installer integrity and tamper rejection are checked against the public updater key. The signed release workflow includes this check.
+
+The production authorization endpoint accepted a device-flow start during testing. Completing account authorization, relay discovery and live failover still requires the user's browser approval and a linked environment. The current failover policy prefers a healthy path immediately, rather than reproducing the original app's exact timed probe thresholds. Live provider approval/question/interrupt behavior remains to be verified. Updater signatures do not constitute Windows Authenticode signatures. Windows 10 and Windows Server 2025 runtime testing are deferred until core feature validation is complete.
 
 ## Version 0.6.0 development milestone
 
@@ -89,7 +100,7 @@ Local WebSocket transport has been exercised against T3 Code v0.1.14 using a rea
 
 ## T3 Connect (development integration)
 
-The relay protocol and a temporary-session settings panel are implemented. The panel requires trusted public configuration supplied through the T3CODE_CLERK_PUBLISHABLE_KEY, T3CODE_CLERK_JWT_TEMPLATE and T3CODE_RELAY_URL environment variables, and an expiring template token from an authorized sign-in provider. No automatic import of another application's saved credentials is performed. The template token is not written to disk; pairing creates the normal DPAPI-protected machine credential. Ending the temporary discovery session does not remove paired machines. Direct machine pairing remains available without T3 Connect configuration. Native Windows sign-in, unattended credential renewal, and live relay interoperability still require implementation or verification.
+Open Settings > T3 Connect > Sign in with T3 Connect. Approve the displayed code in your browser, then select a linked environment to connect. Account credentials belong to this application and are protected with Windows DPAPI. Sign out removes relay access paths but leaves direct pairing intact. The production public provider values are the defaults; custom deployments can override T3CODE_CLERK_PUBLISHABLE_KEY, T3CODE_CLERK_CLI_OAUTH_CLIENT_ID, T3CODE_CLERK_JWT_TEMPLATE and T3CODE_RELAY_URL. Advanced temporary-token discovery remains available. No automatic import of another application's credentials is performed. Full account authorization and live relay interoperability need user-assisted verification.
 
 ## Upstream tracking
 
@@ -113,4 +124,4 @@ Original T3Notch by zortos293. This independent Windows project is not affiliate
 
 ## Signed releases
 
-Use elease.ps1 with the locally generated, password-protected updater key stored outside the repository. The release workflow requires TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD as GitHub Actions secrets. Windows releases use windows-v tags and include an NSIS installer, updater signature, SHA-256 checksum and latest.json. The signing key is never committed. Updater signing is not Windows Authenticode signing.
+Use `release.ps1` with the locally generated, password-protected updater key stored outside the repository. The release workflow requires TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD as GitHub Actions secrets. Windows releases use windows-v tags and include an NSIS installer, updater signature, SHA-256 checksum and latest.json. The signing key is never committed. Updater signing is not Windows Authenticode signing.

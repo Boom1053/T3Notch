@@ -2,6 +2,7 @@
 //! Never imports or reads credentials belonging to another application.
 use super::{
     connect_config::ConnectConfig,
+    oauth::Credential,
     relay::{Environment, Relay},
     Remote, B64,
 };
@@ -13,6 +14,8 @@ pub struct ConnectSession {
     relay: Relay,
     template_token: String,
     environments: Vec<Environment>,
+    account: Option<Credential>,
+    client: Client,
 }
 
 fn validate_template_token(token: &str) -> Result<(), String> {
@@ -61,22 +64,53 @@ impl ConnectSession {
             relay,
             template_token: token,
             environments,
+            account: None,
+            client: client.clone(),
         })
     }
-
+    pub async fn begin_oauth(client: &Client, mut account: Credential) -> Result<Self, String> {
+        let config = ConnectConfig::from_environment()?;
+        account.ensure(client, &config).await?;
+        let relay = Relay::new(client, config.relay_url.as_str())?;
+        let environments = relay.list(&account.access).await?;
+        super::oauth::save(&account)?;
+        Ok(Self {
+            relay,
+            template_token: account.access.clone(),
+            environments,
+            account: Some(account),
+            client: client.clone(),
+        })
+    }
+    async fn ensure(&mut self) -> Result<(), String> {
+        if let Some(account) = self.account.as_mut() {
+            account
+                .ensure(&self.client, &ConnectConfig::from_environment()?)
+                .await?;
+            self.template_token = account.access.clone();
+            Ok(())
+        } else {
+            validate_template_token(&self.template_token)
+        }
+    }
+    pub async fn refresh(&mut self) -> Result<(), String> {
+        self.ensure().await?;
+        self.environments = self.relay.list(&self.template_token).await?;
+        Ok(())
+    }
     pub fn is_expired(&self) -> bool {
-        validate_template_token(&self.template_token).is_err()
+        self.account.is_none() && validate_template_token(&self.template_token).is_err()
     }
 
     pub fn public_status(&self) -> Value {
-        json!({"configured":true,"active":true,"environments":self.environments})
+        json!({"configured":true,"active":true,"account":self.account.is_some(),"environments":self.environments})
     }
 
-    pub async fn connect(&self, id: &str) -> Result<Remote, String> {
+    pub async fn connect(&mut self, id: &str) -> Result<Remote, String> {
         if !self.environments.iter().any(|e| e.environment_id == id) {
             return Err("Environment is not in the authorized machine list".into());
         }
-        validate_template_token(&self.template_token)?;
+        self.ensure().await?;
         self.relay
             .connect(&self.template_token, id, "T3Notch Windows")
             .await

@@ -257,6 +257,46 @@ mod tests {
             .await
             .expect("Isolated DPoP RPC failed");
             assert!(result.is_object());
+            // Use only the explicitly isolated test project; never launch a provider.
+            let project = shell["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["title"] == "T3Notch smoke test")
+                .expect("Isolated project missing");
+            let project_id = project["id"].as_str().expect("Missing project identity");
+            let thread_id = uuid::Uuid::new_v4().to_string();
+            let create = json!({"type":"thread.create","commandId":uuid::Uuid::new_v4().to_string(),"threadId":thread_id,"projectId":project_id,"title":"T3Notch transport smoke","createdBy":"user","creationSource":"web","modelSelection":{"instanceId":"codex","model":"gpt-5.4"},"runtimeMode":"approval-required","interactionMode":"default","branch":null,"worktreePath":null});
+            for payload in [
+                create,
+                json!({"type":"thread.delete","commandId":uuid::Uuid::new_v4().to_string(),"threadId":thread_id,"onlyIfUnused":true}),
+            ] {
+                let data: Value = r
+                    .authorize("POST", &ticket_url, client.post(ticket_url.clone()))
+                    .unwrap()
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                let ticket = data["ticket"].as_str().unwrap();
+                let proof = r
+                    .websocket_proof(&endpoint.join("ws").unwrap(), ticket)
+                    .unwrap();
+                let result = call(
+                    &endpoint,
+                    ticket,
+                    Some(&proof),
+                    "orchestration.dispatchCommand",
+                    payload,
+                )
+                .await
+                .expect("Isolated mutation rejected");
+                assert!(result["sequence"].as_u64().is_some());
+            }
         });
     }
 

@@ -4,28 +4,45 @@ use reqwest::Url;
 pub struct ConnectConfig {
     pub clerk_frontend: Url,
     pub jwt_template: String,
+    pub oauth_client_id: String,
     pub relay_url: Url,
 }
 
 impl ConnectConfig {
     pub fn from_environment() -> Result<Self, String> {
-        fn configured(name: &str, baked: Option<&str>) -> Result<String, String> {
+        fn configured(name: &str, baked: Option<&str>, default: &str) -> String {
             std::env::var(name)
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .or_else(|| baked.filter(|v| !v.trim().is_empty()).map(str::to_owned))
-                .ok_or_else(|| "T3 Connect public configuration is unavailable".into())
+                .unwrap_or_else(|| default.to_owned())
         }
         let key = configured(
             "T3CODE_CLERK_PUBLISHABLE_KEY",
             option_env!("T3CODE_CLERK_PUBLISHABLE_KEY"),
-        )?;
+            "pk_live_Y2xlcmsudDMuY29kZXMk",
+        );
         let template = configured(
             "T3CODE_CLERK_JWT_TEMPLATE",
             option_env!("T3CODE_CLERK_JWT_TEMPLATE"),
-        )?;
-        let relay = configured("T3CODE_RELAY_URL", option_env!("T3CODE_RELAY_URL"))?;
-        Self::parse(&key, &template, &relay)
+            "t3-relay",
+        );
+        let relay = configured(
+            "T3CODE_RELAY_URL",
+            option_env!("T3CODE_RELAY_URL"),
+            "https://relay.t3.codes",
+        );
+        let mut config = Self::parse(&key, &template, &relay)?;
+        config.oauth_client_id = configured(
+            "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+            option_env!("T3CODE_CLERK_CLI_OAUTH_CLIENT_ID"),
+            if config.clerk_frontend.host_str() == Some("clerk.t3.codes") {
+                "hzxSgY2cH10sDU2r"
+            } else {
+                ""
+            },
+        );
+        Ok(config)
     }
 
     pub fn parse(key: &str, template: &str, relay: &str) -> Result<Self, String> {
@@ -71,6 +88,7 @@ impl ConnectConfig {
         Ok(Self {
             clerk_frontend,
             jwt_template: template.into(),
+            oauth_client_id: String::new(),
             relay_url,
         })
     }

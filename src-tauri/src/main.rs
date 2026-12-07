@@ -24,6 +24,7 @@ struct Api {
     session: Mutex<Option<Session>>,
     remotes: Mutex<Result<BTreeMap<String, remote::Remote>, String>>,
     relay_session: Mutex<Option<remote::connect_session::ConnectSession>>,
+    oauth_pending: Mutex<Option<remote::oauth::Pending>>,
     poll_health: Mutex<BTreeMap<String, PollHealth>>,
 }
 #[derive(Clone)]
@@ -245,8 +246,18 @@ async fn machines(api: State<'_, Api>) -> Result<Value, String> {
     Ok(json!(g
         .as_ref()
         .map_err(Clone::clone)?
-        .values()
-        .map(remote::Remote::public)
+        .iter()
+        .map(|(path, r)| {
+            let mut v = r.public();
+            v["environmentId"] = json!(r.id);
+            v["id"] = json!(path);
+            v["source"] = json!(if path.starts_with("relay:") {
+                "relay"
+            } else {
+                "direct"
+            });
+            v
+        })
         .collect::<Vec<_>>()))
 }
 #[tauri::command]
@@ -274,7 +285,79 @@ async fn relay_status(api: State<'_, Api>) -> Result<Value, String> {
     if session.as_ref().is_some_and(|s| s.is_expired()) {
         *session = None;
     }
-    Ok(session.as_ref().map(|s| s.public_status()).unwrap_or_else(|| json!({"configured":remote::connect_session::configured(),"active":false,"environments":[]})))
+    let mut warning = None;
+    if session.is_none() {
+        match remote::oauth::load() {
+            Ok(Some(account)) => {
+                match remote::connect_session::ConnectSession::begin_oauth(&api.client, account)
+                    .await
+                {
+                    Ok(s) => *session = Some(s),
+                    Err(e) => warning = Some(e),
+                }
+            }
+            Ok(None) => {}
+            Err(e) => warning = Some(e),
+        }
+    }
+    let mut result=session.as_ref().map(|s| s.public_status()).unwrap_or_else(|| json!({"configured":remote::connect_session::configured(),"active":false,"environments":[]}));
+    if let Some(e) = warning {
+        result["warning"] = json!(e);
+    }
+    Ok(result)
+}
+#[tauri::command]
+async fn oauth_begin(api: State<'_, Api>) -> Result<Value, String> {
+    let mut pending = api.oauth_pending.lock().await;
+    let config = remote::connect_config::ConnectConfig::from_environment()?;
+    let flow = remote::oauth::Pending::begin(&api.client, &config).await?;
+    let status = flow.public();
+    *pending = Some(flow);
+    Ok(status)
+}
+#[tauri::command]
+async fn oauth_poll(api: State<'_, Api>) -> Result<Value, String> {
+    let mut pending = api.oauth_pending.lock().await;
+    let flow = pending.as_mut().ok_or("No sign-in in progress")?;
+    let config = remote::connect_config::ConnectConfig::from_environment()?;
+    match flow.poll(&api.client, &config).await {
+        Ok(remote::oauth::Progress::Waiting) => Ok(flow.public()),
+        Ok(remote::oauth::Progress::Granted(account)) => {
+            *pending = None;
+            let mut current = api.relay_session.lock().await;
+            let session =
+                remote::connect_session::ConnectSession::begin_oauth(&api.client, account).await?;
+            let status = session.public_status();
+            *current = Some(session);
+            Ok(status)
+        }
+        Err(e) => {
+            *pending = None;
+            Err(e)
+        }
+    }
+}
+#[tauri::command]
+async fn oauth_cancel(api: State<'_, Api>) -> Result<(), String> {
+    *api.oauth_pending.lock().await = None;
+    Ok(())
+}
+#[tauri::command]
+async fn oauth_open(api: State<'_, Api>) -> Result<(), String> {
+    let pending = api.oauth_pending.lock().await;
+    let status = pending.as_ref().ok_or("No sign-in in progress")?.public();
+    let url = status["verificationUriComplete"]
+        .as_str()
+        .or_else(|| status["verificationUri"].as_str())
+        .ok_or("No authorization URL")?;
+    shell_open(url)
+}
+#[tauri::command]
+async fn relay_refresh(api: State<'_, Api>) -> Result<Value, String> {
+    let mut session = api.relay_session.lock().await;
+    let s = session.as_mut().ok_or("No authorized T3 Connect session")?;
+    s.refresh().await?;
+    Ok(s.public_status())
 }
 #[tauri::command]
 async fn relay_begin(api: State<'_, Api>, token: String) -> Result<Value, String> {
@@ -286,31 +369,37 @@ async fn relay_begin(api: State<'_, Api>, token: String) -> Result<Value, String
 }
 #[tauri::command]
 async fn relay_pair(api: State<'_, Api>, id: String) -> Result<Value, String> {
-    let session = api.relay_session.lock().await;
+    let mut session = api.relay_session.lock().await;
     let mut r = session
-        .as_ref()
+        .as_mut()
         .ok_or("No authorized T3 Connect session")?
         .connect(&id)
         .await?;
     let mut g = api.remotes.lock().await;
     let mut next = g.as_ref().map_err(Clone::clone)?.clone();
-    if let Some(previous) = next.get(&r.id) {
-        if previous.endpoint != r.endpoint {
-            return Err(
-                "Existing machine uses a different endpoint; remove it before pairing again".into(),
-            );
-        }
+    let path = format!("relay:{}", r.id);
+    if let Some(previous) = next.get(&path) {
         r.enabled = previous.enabled;
     }
-    let result = r.public();
-    next.insert(r.id.clone(), r);
+    let mut result = r.public();
+    result["id"] = json!(path);
+    result["source"] = json!("relay");
+    next.insert(path, r);
     remote::save(&next)?;
     *g = Ok(next);
     Ok(result)
 }
 #[tauri::command]
 async fn relay_end(api: State<'_, Api>) -> Result<Value, String> {
-    *api.relay_session.lock().await = None;
+    *api.oauth_pending.lock().await = None;
+    let mut session = api.relay_session.lock().await;
+    let mut guard = api.remotes.lock().await;
+    let mut next = guard.as_ref().map_err(Clone::clone)?.clone();
+    next.retain(|path, _| !path.starts_with("relay:"));
+    remote::save(&next)?;
+    remote::oauth::clear()?;
+    *guard = Ok(next);
+    *session = None;
     Ok(json!({"configured":remote::connect_session::configured(),"active":false,"environments":[]}))
 }
 #[tauri::command]
@@ -342,11 +431,20 @@ async fn world(api: State<'_, Api>) -> Result<Value, String> {
     let mut vault_error = None;
     match &*api.remotes.lock().await {
         Ok(m) => {
-            for r in m.values().filter(|r| r.enabled) {
+            for (path, r) in m.iter().filter(|(_, r)| r.enabled) {
                 if let Ok(s) = remote_session(r.clone()) {
-                    sessions.push((r.id.clone(), s));
+                    sessions.push((path.clone(), s));
                 }
             }
+            sessions.sort_by_key(|(path, _)| {
+                if path == "local" {
+                    0
+                } else if path.starts_with("relay:") {
+                    2
+                } else {
+                    1
+                }
+            });
         }
         Err(e) => vault_error = Some(e.clone()),
     }
@@ -366,12 +464,58 @@ async fn world(api: State<'_, Api>) -> Result<Value, String> {
                 return json!({"id":id,"descriptor":s.descriptor,"error":h.error,"retrying":true});
             }
         }
+        let mut current = s.clone();
+        if id.starts_with("relay:")
+            && s.remote
+                .as_ref()
+                .is_some_and(|r| r.expires_at <= Utc::now().timestamp() + 60)
+        {
+            let refresh = tokio::time::timeout(Duration::from_secs(8), async {
+                let mut auth = api.relay_session.lock().await;
+                if auth.is_none() {
+                    if let Some(account) = remote::oauth::load()? {
+                        *auth = Some(
+                            remote::connect_session::ConnectSession::begin_oauth(
+                                &api.client,
+                                account,
+                            )
+                            .await?,
+                        );
+                    }
+                }
+                let a = auth
+                    .as_mut()
+                    .ok_or("Sign in to T3 Connect to renew this machine")?;
+                let mut renewed = a
+                    .connect(
+                        &s.descriptor["environmentId"]
+                            .as_str()
+                            .ok_or("Missing relay identity")?,
+                    )
+                    .await?;
+                let mut g = api.remotes.lock().await;
+                let mut next = g.as_ref().map_err(Clone::clone)?.clone();
+                let old = next
+                    .get(id)
+                    .filter(|r| r.enabled)
+                    .ok_or("Machine disabled")?;
+                renewed.enabled = old.enabled;
+                next.insert(id.clone(), renewed.clone());
+                remote::save(&next)?;
+                *g = Ok(next);
+                remote_session(renewed)
+            })
+            .await;
+            if let Ok(Ok(renewed)) = refresh {
+                current = renewed;
+            }
+        }
         let result = tokio::time::timeout(
             Duration::from_secs(if remote { 3 } else { 8 }),
             request(
                 api,
-                s,
-                s.endpoint.join("api/orchestration/shell").unwrap(),
+                &current,
+                current.endpoint.join("api/orchestration/shell").unwrap(),
                 None,
             ),
         )
@@ -600,10 +744,15 @@ async fn open_thread(
     desktop: bool,
 ) -> Result<(), String> {
     let s = session(&api, machine_id.as_deref()).await?;
-    let mut u = s
-        .endpoint
-        .join("threads/")
-        .map_err(|_| "Invalid thread URL")?;
+    let base = if machine_id
+        .as_deref()
+        .is_some_and(|id| id.starts_with("relay:"))
+    {
+        Url::parse("https://app.t3.codes/").unwrap()
+    } else {
+        s.endpoint.clone()
+    };
+    let mut u = base.join("threads/").map_err(|_| "Invalid thread URL")?;
     u.path_segments_mut()
         .map_err(|_| "Invalid path")?
         .pop_if_empty()
@@ -615,13 +764,14 @@ async fn open_thread(
         .push(&thread_id);
     if desktop && s.remote.is_none() {
         let mut cmd = tokio::process::Command::new("tasklist.exe");
-        cmd.args(["/FO", "CSV", "/NH", "/FI", "IMAGENAME eq T3 Code.exe"])
-            .creation_flags(0x08000000);
+        cmd.args(["/FO", "CSV", "/NH"]).creation_flags(0x08000000);
         if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(2), cmd.output()).await {
-            if String::from_utf8_lossy(&out.stdout)
-                .to_lowercase()
-                .contains("t3 code.exe")
-                && shell_open("t3code://").is_ok()
+            if String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+                let name = line.split(',').next().unwrap_or("").trim_matches('"');
+                ["T3 Code.exe", "T3 Code (Beta).exe", "T3 Code (Nightly).exe"]
+                    .iter()
+                    .any(|x| name.eq_ignore_ascii_case(x))
+            }) && shell_open("t3code://").is_ok()
             {
                 return Ok(());
             }
@@ -757,6 +907,7 @@ fn main() {
             session: Mutex::new(None),
             remotes: Mutex::new(remote::load()),
             relay_session: Mutex::new(None),
+            oauth_pending: Mutex::new(None),
             poll_health: Mutex::new(BTreeMap::new()),
         })
         .invoke_handler(tauri::generate_handler![
@@ -769,6 +920,11 @@ fn main() {
             machines,
             pair_machine,
             relay_status,
+            oauth_begin,
+            oauth_poll,
+            oauth_cancel,
+            oauth_open,
+            relay_refresh,
             relay_begin,
             relay_pair,
             relay_end,

@@ -15,6 +15,11 @@ try {
   }
   if(!$ready){throw 'Isolated T3 Code server did not start.'}
   Write-Output 'ISOLATED_SERVER_READY'
+  $workspace=Join-Path $root 'workspace'
+  New-Item -ItemType Directory -Path $workspace | Out-Null
+  $add='t3 project add --base-dir "'+$root+'" --title "T3Notch smoke test" "'+$workspace+'" 2>nul'
+  $null=& cmd.exe /d /s /c $add
+  if($LASTEXITCODE -ne 0){throw 'Could not create isolated test project.'}
   $command='t3 auth pairing create --base-dir "'+$root+'" --scope orchestration:read --scope orchestration:operate --ttl 5m --label T3Notch-smoke --json 2>nul'
   $raw=(& cmd.exe /d /s /c $command | Out-String)
   if($LASTEXITCODE -ne 0){throw 'Could not issue isolated pairing token.'}

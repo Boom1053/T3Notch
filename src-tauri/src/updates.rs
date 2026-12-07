@@ -113,6 +113,40 @@ pub async fn install_update(state: State<'_, Mutex<Updates>>) -> Result<(), Stri
 mod tests {
     use super::*;
     #[test]
+    fn signed_installer_integrity() {
+        if std::env::var_os("T3NOTCH_SIGNED_SMOKE").is_none() {
+            return;
+        }
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use minisign_verify::{PublicKey, Signature};
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bundle/nsis");
+        let name = format!("T3Notch_{}_x64-setup.exe", env!("CARGO_PKG_VERSION"));
+        let bytes = std::fs::read(root.join(&name)).unwrap();
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(root.join("latest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+        let pk = STANDARD
+            .decode(config["plugins"]["updater"]["pubkey"].as_str().unwrap())
+            .unwrap();
+        let sig = STANDARD
+            .decode(
+                manifest["platforms"]["windows-x86_64"]["signature"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+        let public = PublicKey::decode(std::str::from_utf8(&pk).unwrap()).unwrap();
+        let signature = Signature::decode(std::str::from_utf8(&sig).unwrap()).unwrap();
+        public
+            .verify(&bytes, &signature, true)
+            .expect("Installer signature does not match the built-in updater key");
+        let mut corrupt = bytes;
+        corrupt[0] ^= 1;
+        assert!(public.verify(&corrupt, &signature, true).is_err());
+    }
+    #[test]
     fn ignores_inherited_tags() {
         let r = json!({"draft":false,"prerelease":false,"tag_name":"v9.0.0","assets":[{"name":"latest.json"}]});
         assert!(release_tag(&r, true, &Version::parse("0.2.0").unwrap()).is_none());

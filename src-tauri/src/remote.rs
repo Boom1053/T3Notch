@@ -9,10 +9,11 @@ use std::{collections::BTreeMap, path::PathBuf};
 use uuid::Uuid;
 
 #[path = "connect_config.rs"]
-#[allow(dead_code)] // Clerk browser sign-in still needs a supported provider.
-mod connect_config;
+pub(crate) mod connect_config;
 #[path = "connect_session.rs"]
 pub(crate) mod connect_session;
+#[path = "oauth.rs"]
+pub(crate) mod oauth;
 #[path = "relay.rs"]
 mod relay;
 

@@ -3973,11 +3973,12 @@ dependencies = [
 
 [[package]]
 name = "t3notch"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures-util",
+ "minisign-verify",
  "p256",
  "reqwest 0.12.28",
  "semver",

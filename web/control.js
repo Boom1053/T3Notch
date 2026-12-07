@@ -2,7 +2,7 @@
 const {core:{invoke},event:{listen,emitTo}}=window.__TAURI__;
 const panel=document.getElementById("panel"),message=document.getElementById("message"),mode=document.body.dataset.mode;
 const defaults={expandOnAttention:true,soundOnAttention:true,keepFinishedUntilReviewed:true,celebrateMilestones:true,confetti:true,watchMerges:true,askForgeForMerges:true,activityRows:5,taskRows:5,displayName:"",openInDesktopApp:true,automaticUpdates:true,automaticDownload:true,includePrereleases:false};
-let prefs={...defaults},version="",profiles=[],displays=[],startup=false,relay={configured:false,active:false,environments:[]},update={status:"unchecked"},busy=false,localConnected=false,notesOpen=false,machineHealth=new Map();
+let prefs={...defaults},version="",profiles=[],displays=[],startup=false,relay={configured:false,active:false,environments:[]},update={status:"unchecked"},busy=false,localConnected=false,notesOpen=false,machineHealth=new Map(),signIn=null,signInTimer=null,advancedRelay=false;
 try{Object.assign(prefs,JSON.parse(localStorage.getItem("settings")||"{}"));}catch{}
 function el(tag,txt,cls){const e=document.createElement(tag);if(txt!==undefined)e.textContent=String(txt);if(cls)e.className=cls;return e;}
 function add(p,...nodes){p.append(...nodes.filter(Boolean));return p;}
@@ -16,6 +16,10 @@ function save(key,value){prefs[key]=value;try{localStorage.setItem("settings",JS
 function toggle(title,detail,key,disabled=false){const i=el("input",undefined,"switch");i.type="checkbox";i.checked=!!prefs[key];i.disabled=disabled;i.setAttribute("aria-label",title);i.onchange=()=>save(key,i.checked);return setting(title,detail,i);}
 function stepper(title,detail,key){const n=Number(prefs[key]);const minus=button("-",()=>save(key,Math.max(3,n-1))),plus=button("+",()=>save(key,Math.min(8,n+1)));minus.disabled=n<=3;plus.disabled=n>=8;minus.setAttribute("aria-label","Fewer "+title);plus.setAttribute("aria-label","More "+title);return setting(title,detail,add(el("div",undefined,"stepper"),minus,el("span",n),plus));}
 async function refreshMachines(){profiles=await invoke("machines");const data=await invoke("world");localConnected=(data.machines||[]).some(m=>m.id==="local"&&m.shell);machineHealth=new Map((data.machines||[]).map(m=>[m.id,m]));}
+function stopSignInTimer(){if(signInTimer!==null){clearTimeout(signInTimer);signInTimer=null;}}
+function scheduleSignIn(){stopSignInTimer();if(!signIn?.pending)return;signInTimer=setTimeout(async()=>{try{const result=await invoke("oauth_poll");if(!signIn)return;if(result.pending){signIn=result;scheduleSignIn();}else{signIn=null;relay=result;await refreshMachines();notify("refresh").catch(report);report("");}}catch(e){signIn=null;report(e);}renderSettings();},Math.max(1,signIn.retryAfter||5)*1000);}
+async function beginSignIn(){if(busy||signIn)return;await task(async()=>{signIn=await invoke("oauth_begin");scheduleSignIn();try{await invoke("oauth_open");}catch(e){report(e);}});}
+async function cancelSignIn(){stopSignInTimer();signIn=null;await task(()=>invoke("oauth_cancel"));}
 function renderSettings(){
  if(mode!=="settings")return;
  const oldScroll=window.scrollY;panel.replaceChildren();
@@ -46,8 +50,9 @@ function renderSettings(){
  add(panel,machines);
  const r=group("T3 Connect");
  if(!relay.configured)r.append(el("p","Public relay configuration is unavailable in this build. Direct machine pairing remains available."));
- else if(!relay.active){const token=el("input");token.type="password";token.autocomplete="off";token.placeholder="Authorized template token";add(r,el("p","Use an expiring template token from an authorized sign-in provider."),token,button("Discover machines",()=>task(async()=>{const value=token.value;token.value="";relay=await invoke("relay_begin",{token:value});}),true));}
- else{for(const env of relay.environments||[])add(r,setting(env.label||env.environmentId,"Linked environment",button("Pair",()=>task(async()=>{await invoke("relay_pair",{id:env.environmentId});await refreshMachines();notify("refresh").catch(report);})))) ;r.append(button("End temporary session",()=>task(async()=>{relay=await invoke("relay_end");})));}
+ else if(signIn?.pending){add(r,el("p","Authorize T3Notch in your browser using the code below."),el("h1",signIn.userCode,"device-code"),el("p",signIn.verificationUri,"muted"),el("p","Waiting for browser approval. Code expires in about "+Math.ceil(signIn.expiresIn/60)+" minute(s).","muted"),add(el("div",undefined,"row"),button("Open browser",()=>invoke("oauth_open").catch(report),true),button("Cancel",cancelSignIn)));}
+ else if(!relay.active){add(r,el("p","Sign in using your T3 Connect account to discover linked machines. Your T3 Code credentials are never copied."),button("Sign in with T3 Connect",beginSignIn,true),button(advancedRelay?"Hide advanced":"Advanced token sign-in",()=>{advancedRelay=!advancedRelay;renderSettings();}));if(relay.warning)r.append(el("p",relay.warning,"status bad"));if(advancedRelay){const token=el("input");token.type="password";token.autocomplete="off";token.placeholder="Authorized template token";add(r,token,button("Discover machines",()=>task(async()=>{const value=token.value;token.value="";relay=await invoke("relay_begin",{token:value});})));}}
+ else{r.append(el("p",relay.account?"Signed in to T3 Connect":"Temporary authorized session","status ok"));if(!relay.environments?.length)r.append(el("p","No linked machines found."));for(const env of relay.environments||[]){const linked=profiles.some(m=>m.id==="relay:"+env.environmentId);add(r,setting(env.label||env.environmentId,linked?"Relay access configured":"Linked environment",button(linked?"Reconnect":"Connect",()=>task(async()=>{await invoke("relay_pair",{id:env.environmentId});await refreshMachines();notify("refresh").catch(report);}))))}add(r,add(el("div",undefined,"row"),button("Refresh machines",()=>task(async()=>{relay=await invoke("relay_refresh");await refreshMachines();})),button(relay.account?"Sign out":"End temporary session",()=>{if(confirm("End T3 Connect authorization? Direct machine connections will remain."))task(async()=>{relay=await invoke("relay_end");await refreshMachines();notify("refresh").catch(report);});})));}
  add(panel,r,add(el("div",undefined,"row"),button("Quick start",async()=>{try{await invoke("open_control",{mode:"walkthrough"});await invoke("close_control");}catch(e){report(e);}}),button("Reset to defaults",()=>{prefs={...defaults};try{localStorage.removeItem("settings");}catch{}notify("preferences",prefs).catch(report);renderSettings();})));
  window.scrollTo(0,oldScroll);
 }
@@ -68,7 +73,7 @@ function renderWalkthrough(){
  if(chapter===5&&testing)row.firstChild.disabled=true;
  add(panel,el("p",demo.caption||"Watch the real notch above the window.","muted"),row);
 }
-document.getElementById("close").onclick=async()=>{try{if(mode==="walkthrough")await notify("demo-end");await invoke("close_control");}catch(e){report(e);}};
+document.getElementById("close").onclick=async()=>{try{if(signIn){stopSignInTimer();await invoke("oauth_cancel");}if(mode==="walkthrough")await notify("demo-end");await invoke("close_control");}catch(e){report(e);}};
 if(mode==="settings"){
  renderSettings();
  Promise.allSettled([invoke("app_version").then(v=>version=v),invoke("displays").then(v=>displays=v),invoke("autostart",{enabled:null}).then(v=>startup=v),invoke("relay_status").then(v=>relay=v),refreshMachines()]).then(()=>renderSettings());
