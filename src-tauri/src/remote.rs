@@ -8,6 +8,10 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf};
 use uuid::Uuid;
 
+#[path = "relay.rs"]
+#[allow(dead_code)] // Awaiting the Windows T3 Connect sign-in provider.
+mod relay;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Remote {
     pub id: String,
@@ -135,6 +139,25 @@ pub async fn pair(
     insecure: bool,
 ) -> Result<Remote, String> {
     let (u, credential) = target(link, code)?;
+    pair_with_key(
+        client,
+        u,
+        &credential,
+        insecure,
+        SigningKey::random(&mut OsRng),
+        None,
+    )
+    .await
+}
+
+async fn pair_with_key(
+    client: &Client,
+    u: Url,
+    credential: &str,
+    insecure: bool,
+    key: SigningKey,
+    expected_id: Option<&str>,
+) -> Result<Remote, String> {
     let loopback = matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if u.scheme() == "http" && !loopback && !insecure {
         return Err("Confirm unencrypted HTTP before pairing".into());
@@ -145,14 +168,16 @@ pub async fn pair(
         .filter(|s| !s.is_empty())
         .ok_or("Missing environment identity")?
         .to_owned();
-    let key = SigningKey::random(&mut OsRng);
+    if expected_id.is_some_and(|expected| expected != id) {
+        return Err("Relay environment identity does not match pairing target".into());
+    }
     let token_url = u.join("oauth/token").unwrap();
     let fields = [
         (
             "grant_type",
             "urn:ietf:params:oauth:grant-type:token-exchange",
         ),
-        ("subject_token", credential.as_str()),
+        ("subject_token", credential),
         (
             "subject_token_type",
             "urn:t3:params:oauth:token-type:environment-bootstrap",
@@ -370,6 +395,46 @@ mod pairing_integration {
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
     };
+    #[test]
+    fn mismatched_environment_rejected_before_token_exchange() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains("/.well-known/t3/environment"));
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            drop(reader);
+            let body = r#"{"environmentId":"different-machine"}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        });
+        let result = tauri::async_runtime::block_on(async {
+            let c = Client::builder()
+                .no_proxy()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+                .unwrap();
+            pair_with_key(
+                &c,
+                Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap(),
+                "fake-bootstrap",
+                false,
+                SigningKey::random(&mut OsRng),
+                Some("expected-machine"),
+            )
+            .await
+        });
+        assert!(matches!(result, Err(ref e) if e.contains("identity")));
+        server.join().unwrap();
+    }
+
     #[test]
     fn direct_pairing_and_session_verification() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
