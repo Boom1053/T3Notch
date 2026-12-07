@@ -6,6 +6,8 @@ use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
 
 const SCOPES: &str = "environment:status environment:connect";
 const ACCESS_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
@@ -43,10 +45,23 @@ fn thumbprint(key: &SigningKey) -> String {
     B64.encode(Sha256::digest(jwk.to_string().as_bytes()))
 }
 
+struct CachedToken {
+    token: String,
+    subject_hash: [u8; 32],
+    expires: Instant,
+}
+impl CachedToken {
+    fn usable(&self, now: Instant, subject_hash: &[u8; 32]) -> bool {
+        &self.subject_hash == subject_hash
+            && self.expires.saturating_duration_since(now) > Duration::from_secs(30)
+    }
+}
+
 pub struct Relay<'a> {
     client: &'a Client,
     base: Url,
     key: SigningKey,
+    cache: Mutex<Option<CachedToken>>,
 }
 
 impl<'a> Relay<'a> {
@@ -65,6 +80,7 @@ impl<'a> Relay<'a> {
             client,
             base,
             key: SigningKey::random(&mut OsRng),
+            cache: Mutex::new(None),
         })
     }
 
@@ -113,7 +129,19 @@ impl<'a> Relay<'a> {
         .map_err(|_| "Invalid environment list".into())
     }
 
-    async fn exchange(&self, clerk_jwt: &str) -> Result<String, String> {
+    async fn exchange(&self, clerk_jwt: &str, force: bool) -> Result<String, String> {
+        let subject_hash: [u8; 32] = Sha256::digest(clerk_jwt.as_bytes()).into();
+        let mut cache = self.cache.lock().await;
+        if !force {
+            if let Some(cached) = cache
+                .as_ref()
+                .filter(|c| c.usable(Instant::now(), &subject_hash))
+            {
+                return Ok(cached.token.clone());
+            }
+        }
+        *cache = None;
+        let started = Instant::now();
         let url = self.route(&["v1", "client", "dpop-token"])?;
         let fields = [
             (
@@ -138,6 +166,16 @@ impl<'a> Relay<'a> {
         if !valid_token(&t) {
             return Err("Unexpected relay token permissions or type".into());
         }
+        let duration = Duration::try_from_secs_f64(t.expires_in)
+            .map_err(|_| "Invalid relay token lifetime")?;
+        let expires = started
+            .checked_add(duration)
+            .ok_or("Invalid relay token lifetime")?;
+        *cache = Some(CachedToken {
+            token: t.access_token.clone(),
+            subject_hash,
+            expires,
+        });
         Ok(t.access_token)
     }
 
@@ -162,9 +200,25 @@ impl<'a> Relay<'a> {
         .await
     }
 
+    async fn with_refresh(
+        &self,
+        clerk_jwt: &str,
+        id: &str,
+        action: &str,
+        body: Option<Value>,
+    ) -> Result<Value, String> {
+        let token = self.exchange(clerk_jwt, false).await?;
+        match self.authorized(id, action, &token, body.clone()).await {
+            Err(e) if e == "T3 Connect sign-in expired or unauthorized" => {
+                let renewed = self.exchange(clerk_jwt, true).await?;
+                self.authorized(id, action, &renewed, body).await
+            }
+            result => result,
+        }
+    }
+
     pub async fn connect(&self, clerk_jwt: &str, id: &str, device: &str) -> Result<Remote, String> {
-        let token = self.exchange(clerk_jwt).await?;
-        let status = self.authorized(id, "status", &token, None).await?;
+        let status = self.with_refresh(clerk_jwt, id, "status", None).await?;
         if status["environmentId"] != id {
             return Err("Relay environment identity mismatch".into());
         }
@@ -172,10 +226,10 @@ impl<'a> Relay<'a> {
             return Err("T3 Connect environment is offline".into());
         }
         let data = self
-            .authorized(
+            .with_refresh(
+                clerk_jwt,
                 id,
                 "connect",
-                &token,
                 Some(json!({"deviceId":device,"clientProofKeyThumbprint":thumbprint(&self.key)})),
             )
             .await?;
@@ -213,6 +267,106 @@ impl<'a> Relay<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cache_is_bound_to_subject_and_refresh_window() {
+        let now = Instant::now();
+        let c = CachedToken {
+            token: "fake".into(),
+            subject_hash: [1; 32],
+            expires: now + Duration::from_secs(90),
+        };
+        assert!(c.usable(now, &[1; 32]));
+        assert!(!c.usable(now, &[2; 32]));
+        assert!(!c.usable(now + Duration::from_secs(60), &[1; 32]));
+        assert!(!c.usable(now + Duration::from_secs(100), &[1; 32]));
+    }
+
+    #[test]
+    fn refresh_retries_once_after_unauthorized() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for (i, expected) in [
+                "/v1/client/dpop-token",
+                "/v1/environments/machine/status",
+                "/v1/client/dpop-token",
+                "/v1/environments/machine/status",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line.split_whitespace().nth(1), Some(*expected));
+                let mut headers = String::new();
+                let mut len = 0;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    headers.push_str(&lower);
+                }
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                drop(reader);
+                assert!(headers.contains("dpop:"));
+                let (status, payload) = match i {
+                    0 | 2 => (
+                        "200 OK",
+                        json!({"access_token":format!("token-{i}"),"issued_token_type":ACCESS_TYPE,"token_type":"DPoP","scope":SCOPES,"expires_in":120}),
+                    ),
+                    1 => {
+                        assert!(headers.contains("authorization: dpop token-0"));
+                        ("401 Unauthorized", json!({}))
+                    }
+                    _ => {
+                        assert!(headers.contains("authorization: dpop token-2"));
+                        (
+                            "200 OK",
+                            json!({"environmentId":"machine","status":"online"}),
+                        )
+                    }
+                };
+                let data = payload.to_string();
+                write!(stream,"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).unwrap();
+            }
+        });
+        tauri::async_runtime::block_on(async {
+            let client = Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap();
+            // Loopback HTTP is deliberately confined to the test harness.
+            let r = Relay {
+                client: &client,
+                base: Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap(),
+                key: SigningKey::random(&mut OsRng),
+                cache: Mutex::new(None),
+            };
+            let status = r
+                .with_refresh("synthetic-jwt", "machine", "status", None)
+                .await
+                .unwrap();
+            assert_eq!(status["status"], "online");
+            assert_eq!(r.exchange("synthetic-jwt", false).await.unwrap(), "token-2");
+        });
+        server.join().unwrap();
+    }
+
     #[test]
     fn relay_routes_preserve_base_and_encode_identity() {
         let c = Client::new();

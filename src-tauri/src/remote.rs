@@ -8,6 +8,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf};
 use uuid::Uuid;
 
+#[path = "connect_config.rs"]
+#[allow(dead_code)] // Awaiting the Windows T3 Connect sign-in provider.
+mod connect_config;
 #[path = "relay.rs"]
 #[allow(dead_code)] // Awaiting the Windows T3 Connect sign-in provider.
 mod relay;
