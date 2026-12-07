@@ -1,3 +1,7 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/icon.png" width="128" alt="Original T3Notch icon">
+
 # T3Notch for Windows
 
 **Your agents, under the notch.**
@@ -11,6 +15,8 @@ A Windows-only rewrite of [T3Notch](https://github.com/zortos293/T3Notch) for [T
 ![Status](https://img.shields.io/badge/status-release%20candidate-orange)
 ![Tests](https://img.shields.io/badge/regression%20tests-56%20passed-brightgreen)
 [![Windows CI](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml/badge.svg)](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml)
+
+</div>
 
 > **Current version: 1.0.0-rc.2 | Status: Release candidate.** Built and tested on Windows 11 x64. The visual and animation overhaul is implemented, and the local updater-signed installer passed integrity, download, install and uninstall checks. Stable 1.0 is not yet certified.
 
@@ -52,6 +58,40 @@ The CI download is a ZIP containing the Windows build. Extract it before running
 - Merge notifications, celebrations, confetti and walkthrough previews.
 - Native Windows settings, system tray, display selection and launch at login.
 - DPAPI-protected credentials, NSIS installation and signed updater infrastructure.
+
+## A look around
+
+The following images are the original [T3Notch upstream previews](https://github.com/zortos293/T3Notch/tree/f334abd225cd872b87b72a351800bc06ba064a7d/docs), shown as design references for this Windows rewrite. They depict the original macOS app, not screenshots captured from the Windows build.
+
+### The notch in action
+
+![Expanded notch with agent activity and tasks](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/notch.png)
+
+![Collapsed notch](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/pill.png)
+
+### Several agents at once
+
+![Agent cards grouped by project](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/agents.png)
+
+### Questions and approvals
+
+![Pending agent question](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/question.png)
+
+### Completed tasks and merged branches
+
+![Finished agent review](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/done.png)
+
+![Merge celebration with confetti](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/merged.png)
+
+### Control panel
+
+![Original settings control panel](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/settings.png)
+
+### Interactive Quick Start
+
+![Original onboarding walkthrough](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/quickstart.png)
+
+![Connection check during onboarding](https://raw.githubusercontent.com/zortos293/T3Notch/f334abd225cd872b87b72a351800bc06ba064a7d/docs/quickstart-check.png)
 
 ## Compatibility
 
