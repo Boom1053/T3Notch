@@ -8,15 +8,27 @@ A Windows-only rewrite of [T3Notch](https://github.com/zortos293/T3Notch) for [T
 ![Rust](https://img.shields.io/badge/Rust-000000?logo=rust)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri)
 ![Version](https://img.shields.io/badge/version-1.0.0--rc.2-orange)
+![Status](https://img.shields.io/badge/status-release%20candidate-orange)
+![Tests](https://img.shields.io/badge/regression%20tests-56%20passed-brightgreen)
 [![Windows CI](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml/badge.svg)](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml)
 
-> **Release candidate:** 1.0.0-rc.2 is not a stable 1.0 release. Windows 11 is the primary tested platform. Full cloud relay authorization and exact upstream parity are not yet verified.
+> **Current version: 1.0.0-rc.2 | Status: Release candidate.** Built and tested on Windows 11 x64. The visual and animation overhaul is implemented, and the local updater-signed installer passed integrity, download, install and uninstall checks. Stable 1.0 is not yet certified.
+
+| Build / release status | Result |
+| --- | --- |
+| Latest version | 1.0.0-rc.2 |
+| Local Windows x64 build | Passed |
+| Regression tests | 56 passed (28 JavaScript + 28 Rust test cases; optional integration cases require activation) |
+| Browser-based visual smoke test and native clipping | Passed |
+| Updater-signed RC2 installer | Built; signature and tamper rejection verified |
+| GitHub CI | [RC2 workflow status](https://github.com/Boom1053/T3Notch/actions/runs/47807690787) |
+| Public GitHub Release | Not published |
 
 ## Download
 
 - [Windows builds on GitHub Actions](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml) — open the latest successful run and download the **T3Notch-Windows-x64** artifact. GitHub sign-in is required; artifacts expire.
-- [Verified v0.9.0 CI artifact](https://github.com/Boom1053/T3Notch/actions/runs/47801799166/artifacts/16051712497) — previous development build.
-- [v1.0.0-rc.1 CI run](https://github.com/Boom1053/T3Notch/actions/runs/47804022263) — consult the run status and artifacts for the previous release candidate.
+- [RC2 build and artifacts](https://github.com/Boom1053/T3Notch/actions/runs/47807690787) - current release candidate; download once the workflow succeeds.
+- [Download previous RC1 CI artifact](https://github.com/Boom1053/T3Notch/actions/runs/47804022263/artifacts/16053091435) - verified successful build; GitHub sign-in required.
 - [GitHub Releases](https://github.com/Boom1053/T3Notch/releases) — no public Windows release has been published as of this README update.
 
 The CI download is a ZIP containing the Windows build. Extract it before running the setup executable. CI installers are not Authenticode-signed; Windows may display a publisher warning. Verify the source before installing.
@@ -59,12 +71,12 @@ Requires an interactive Windows desktop and WebView2. Server Core and Session 0 
 | Local connection and direct remote RPC | Verified on Windows 11 |
 | Remote credential renewal | Verified against an isolated T3 Code server |
 | Agent interruption | Server confirmed interruption in an isolated run |
-| Signed updater download and tamper rejection | Verified with v0.9.0 in a private loopback test |
-| Installation, upgrade and uninstall | Verified from v0.7.0 to v0.9.0; encrypted credentials preserved |
+| Signed updater download and tamper rejection | Verified with RC2 in a private loopback test |
+| Installation, upgrade and uninstall | RC2 install/uninstall passed; earlier v0.7.0 to v0.9.0 upgrade passed; encrypted credentials preserved |
 | T3 Connect account sign-in and discovery | Verified |
 | Cloud relay pairing | Blocked by the provider's separate audience-bound JWT requirement |
 | Live approval and question responses | Not fully verified; isolated question test did not emit a request |
-| Visual and animation parity | Source-aligned geometry, cards, prompts, activity, task and celebration effects; automated visual smoke test passed. Mac pixel comparison remains pending. |
+| Visual and animation parity | Source-aligned notch geometry, card dimensions, spring transitions, task/prompt animations, celebrations and native clipping verified. Exact Mac pixel comparison, substitute Windows fonts and Grok icon remain outstanding. |
 | Public update installation and relaunch | Pending |
 
 Windows 10 and Server 2025 runtime verification are the final compatibility stage. See the [changelog](CHANGELOG.md) for earlier milestones.
