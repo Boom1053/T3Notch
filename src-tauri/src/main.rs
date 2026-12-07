@@ -741,18 +741,22 @@ fn fit(
     let scale = monitor.scale_factor();
     let w = (width.clamp(200., 540.) * scale).round() as u32;
     let h = (height.clamp(32., 860.) * scale).round() as u32;
-    let w = w.min(monitor.size().width);
-    let h = h.min(monitor.size().height);
-    window
-        .set_size(PhysicalSize::new(w, h))
-        .map_err(|e| e.to_string())?;
-    window
-        .set_position(PhysicalPosition::new(
-            monitor.position().x + (monitor.size().width as i32 - w as i32) / 2,
-            monitor.position().y,
-        ))
-        .map_err(|e| e.to_string())?;
-    window::apply_region(&window, w, h, scale)?;
+    let frame_w = ((540. * scale).round() as u32).min(monitor.size().width);
+    let frame_h = ((860. * scale).round() as u32).min(monitor.size().height);
+    let w = w.min(frame_w);
+    let h = h.min(frame_h);
+    let size = PhysicalSize::new(frame_w, frame_h);
+    let pos = PhysicalPosition::new(
+        monitor.position().x + (monitor.size().width as i32 - frame_w as i32) / 2,
+        monitor.position().y,
+    );
+    if window.outer_size().map_err(|e| e.to_string())? != size {
+        window.set_size(size).map_err(|e| e.to_string())?;
+    }
+    if window.outer_position().map_err(|e| e.to_string())? != pos {
+        window.set_position(pos).map_err(|e| e.to_string())?;
+    }
+    window::apply_region(&window, w, h, scale, ((frame_w - w) / 2) as i32)?;
     window
         .set_ignore_cursor_events(height <= 32.)
         .map_err(|e| e.to_string())?;

@@ -23,7 +23,7 @@ async function cancelSignIn(){stopSignInTimer();signIn=null;await task(()=>invok
 function renderSettings(){
  if(mode!=="settings")return;
  const oldScroll=window.scrollY;panel.replaceChildren();
- add(panel,add(el("div",undefined,"hero"),el("div","T3","brand"),add(el("div"),el("h1","T3Notch"),el("p","Make the notch yours."))));
+ add(panel,add(el("div",undefined,"hero"),el("div",undefined,"brand notch-brand"),add(el("div"),el("h1","T3Notch"),el("p","Control panel"))));
  add(panel,group("Attention",toggle("Open on questions","Expand the notch when an agent needs an answer.","expandOnAttention"),toggle("Play a sound","A single notification when a new question or approval arrives.","soundOnAttention"),toggle("Keep finished agents pinned","Keep a Done card until it is reviewed or dismissed.","keepFinishedUntilReviewed")));
  const tasks=button("Tasks",()=>notify("preview","tasks").catch(report)),merge=button("Merge",()=>notify("preview","merge").catch(report));tasks.disabled=merge.disabled=!prefs.celebrateMilestones;
  add(panel,group("Milestones",toggle("Celebrate finished tasks and merges","Show a banner and completion animation.","celebrateMilestones"),toggle("Confetti on merges","Only on landed branches.","confetti",!prefs.celebrateMilestones),setting("Preview","See both animations in the notch.",add(el("div",undefined,"row"),tasks,merge))));
@@ -57,9 +57,11 @@ function renderSettings(){
  window.scrollTo(0,oldScroll);
 }
 let chapter=0,demo={step:-1,switched:false,caption:""},testing=false,testResult=null;
-const chapters=[["Welcome to T3Notch","A little window that keeps your coding agents in sight."],["Keep an eye on your agents","Hover over the notch while a pretend agent is working."],["Answer right from the notch","Choose an answer in the notch to continue."],["See work land","The finished plan stays available until you review it."],["Follow multiple agents","Select another card in the notch to change your focus."],["Connect to T3 Code","Run a real connection check against your local T3 Code server."]];
+const chapters=[["Your agents, under the notch","Watch T3 Code agents from the top of your desktop. This tour uses a simulated agent."],["Look up","The simulated agent demonstrates the model, machine, commands and task progress."],["Now it needs an answer","Choose an answer directly in the notch to continue."],["See work land","Finished agents remain visible until you review them; milestones get a short celebration."],["It is never just one agent","Select another card in the notch to switch the focused agent."],["Connect to T3 Code","Run a real connection check against your local T3 Code server."]];
+let renderedChapter=-1;
+function walkthroughHero(){const hero=el("div",undefined,"welcome-hero hero-"+chapter);if(chapter===0)return add(hero,add(el("div",undefined,"mini-notch"),el("i"),el("b")));const icon=el("div",undefined,"hero-icon");icon.textContent=chapter===1?"\u2726":chapter===2?"?":chapter===3?"\u2713":chapter===4?"\u25a3":testResult?.ok?"\u2713":testResult?"!":"\u25ce";if(chapter===5&&testResult)hero.classList.add(testResult.ok?"success":"warning");add(hero,icon);if(chapter<5)add(hero,el("span","\u2191","hero-arrow"),el("span","the notch","muted"));return hero;}
 function renderWalkthrough(){
- panel.replaceChildren();add(panel,add(el("div",undefined,"welcome-hero"),el("div","T3","brand"),add(el("div",undefined,"mini-notch"),el("span",chapter===2?"Needs input":"T3Notch"),el("span",chapter===3?"Done":"Preview"))),el("h1",chapters[chapter][0],"chapter"),el("p",chapters[chapter][1]));
+ const changed=renderedChapter!==chapter;renderedChapter=chapter;panel.replaceChildren();if(changed&&panel.animate&&!window.matchMedia("(prefers-reduced-motion: reduce)").matches)panel.animate([{opacity:0,transform:"translateY(14px)"},{opacity:1,transform:"translateY(0)"}],{duration:420,easing:"cubic-bezier(.2,.8,.3,1)"});add(panel,walkthroughHero(),el("h1",chapters[chapter][0],"chapter"),el("p",chapters[chapter][1]));const details={0:["Follow agent activity without switching windows","Respond to requests right from the notch","Notice completed plans and landed branches"],1:["Provider, model and machine","Commands and changed files","Task progress"],3:["Review finished agents","See merge celebrations","Customize notifications in Settings"],4:["Grouped by project","Orange means an agent needs your attention"]}[chapter];if(details){const items=el("div",undefined,"pointer-list");for(const detail of details)add(items,add(el("div",undefined,"pointer"),el("i","\u2022"),el("span",detail)));panel.append(items);}
  const dots=el("div",undefined,"dots");for(let i=0;i<chapters.length;i++)dots.append(el("i",undefined,i===chapter?"active":""));panel.append(dots);
  const row=el("div",undefined,"row walk-actions");
  if(chapter===0)row.append(button("Get started",async()=>{try{chapter=1;await notify("demo-start");renderWalkthrough();}catch(e){report(e);}},true));
@@ -71,7 +73,7 @@ function renderWalkthrough(){
  if(chapter===2)row.firstChild.disabled=demo.step<2;
  if(chapter===4)row.firstChild.disabled=!demo.switched;
  if(chapter===5&&testing)row.firstChild.disabled=true;
- add(panel,el("p",demo.caption||"Watch the real notch above the window.","muted"),row);
+ add(panel,chapter===2||chapter===4?add(el("div",undefined,"nudge"+(chapter===2&&demo.step>=2||chapter===4&&demo.switched?" done":"")),el("i"),el("span",demo.caption||"Look at the notch above this window.")):el("p",demo.caption||"Watch the real notch above the window.","muted"),row);
 }
 document.getElementById("close").onclick=async()=>{try{if(signIn){stopSignInTimer();await invoke("oauth_cancel");}if(mode==="walkthrough")await notify("demo-end");await invoke("close_control");}catch(e){report(e);}};
 if(mode==="settings"){

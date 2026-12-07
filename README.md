@@ -7,16 +7,16 @@ A Windows-only rewrite of [T3Notch](https://github.com/zortos293/T3Notch) for [T
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D4?logo=windows)
 ![Rust](https://img.shields.io/badge/Rust-000000?logo=rust)
 ![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri)
-![Version](https://img.shields.io/badge/version-1.0.0--rc.1-orange)
+![Version](https://img.shields.io/badge/version-1.0.0--rc.2-orange)
 [![Windows CI](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml/badge.svg)](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml)
 
-> **Release candidate:** 1.0.0-rc.1 is not a stable 1.0 release. Windows 11 is the primary tested platform. Full cloud relay authorization and exact upstream parity are not yet verified.
+> **Release candidate:** 1.0.0-rc.2 is not a stable 1.0 release. Windows 11 is the primary tested platform. Full cloud relay authorization and exact upstream parity are not yet verified.
 
 ## Download
 
 - [Windows builds on GitHub Actions](https://github.com/Boom1053/T3Notch/actions/workflows/windows-ci.yml) — open the latest successful run and download the **T3Notch-Windows-x64** artifact. GitHub sign-in is required; artifacts expire.
 - [Verified v0.9.0 CI artifact](https://github.com/Boom1053/T3Notch/actions/runs/47801799166/artifacts/16051712497) — previous development build.
-- [v1.0.0-rc.1 CI run](https://github.com/Boom1053/T3Notch/actions/runs/47804022263) — consult the run status and artifacts for the release candidate.
+- [v1.0.0-rc.1 CI run](https://github.com/Boom1053/T3Notch/actions/runs/47804022263) — consult the run status and artifacts for the previous release candidate.
 - [GitHub Releases](https://github.com/Boom1053/T3Notch/releases) — no public Windows release has been published as of this README update.
 
 The CI download is a ZIP containing the Windows build. Extract it before running the setup executable. CI installers are not Authenticode-signed; Windows may display a publisher warning. Verify the source before installing.
@@ -64,7 +64,7 @@ Requires an interactive Windows desktop and WebView2. Server Core and Session 0 
 | T3 Connect account sign-in and discovery | Verified |
 | Cloud relay pairing | Blocked by the provider's separate audience-bound JWT requirement |
 | Live approval and question responses | Not fully verified; isolated question test did not emit a request |
-| Exact visual and animation parity | Final comparison pending |
+| Visual and animation parity | Source-aligned geometry, cards, prompts, activity, task and celebration effects; automated visual smoke test passed. Mac pixel comparison remains pending. |
 | Public update installation and relaunch | Pending |
 
 Windows 10 and Server 2025 runtime verification are the final compatibility stage. See the [changelog](CHANGELOG.md) for earlier milestones.
@@ -79,6 +79,7 @@ cd T3Notch
 npm ci
 npm run check
 node --test Tests/windows.test.cjs
+node Tests/visual-smoke.cjs
 npm test
 npm run build
 ```

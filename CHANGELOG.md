@@ -2,6 +2,15 @@
 
 Historical milestones describe the state at the time of each update. See README.md for current status.
 
+## Version 1.0.0-rc.2 visual milestone
+
+- Fixed 540 by 860 virtual Windows frame with centered, animated native notch region; no full WebView resize per animation frame.
+- Source-aligned 436/498/530 pixel notch widths, 152 by 84 agent cards, typography scales, machine details, activity icons, task status icons, prompt cards, context gauge, review bar and provider tints.
+- Preserved content during collapse, spring layout, card and task movement, one-shot prompt transition, 18-particle purple merge celebration, and reduced-motion support.
+- Settings and Quick Start visual updates with a looping notch hero and chapter transitions.
+- Added Edge-based visual geometry and simulated interaction checks to Windows CI.
+- Source-level visual comparisons and Windows geometry checks are not pixel-level Mac screenshot validation. Grok uses a generic mark until its appropriate asset is obtained.
+
 ## Version 1.0.0-rc.1 release candidate
 
 - Signed updater manifest and download verification passed against an isolated loopback feed; corrupted installer bytes were rejected.

@@ -10,11 +10,14 @@ struct Point {
 extern "system" {
     fn GetCursorPos(p: *mut Point) -> i32;
     fn SetWindowRgn(hwnd: *mut c_void, rgn: *mut c_void, redraw: i32) -> i32;
+    fn GetWindowRgn(hwnd: *mut c_void, rgn: *mut c_void) -> i32;
 }
 #[link(name = "gdi32")]
 extern "system" {
     fn CreatePolygonRgn(points: *const Point, count: i32, mode: i32) -> *mut c_void;
     fn DeleteObject(p: *mut c_void) -> i32;
+    fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> *mut c_void;
+    fn PtInRegion(rgn: *mut c_void, x: i32, y: i32) -> i32;
 }
 fn curve(points: &mut Vec<Point>, a: (f64, f64), b: (f64, f64), c: (f64, f64)) {
     for i in 1..=12 {
@@ -26,17 +29,19 @@ fn curve(points: &mut Vec<Point>, a: (f64, f64), b: (f64, f64), c: (f64, f64)) {
         });
     }
 }
-pub fn apply_region(window: &WebviewWindow, w: u32, h: u32, scale: f64) -> Result<(), String> {
+pub fn apply_region(
+    window: &WebviewWindow,
+    w: u32,
+    h: u32,
+    scale: f64,
+    offset: i32,
+) -> Result<(), String> {
     let (w, h) = (w as f64, h as f64);
     let r = (14. * scale).min(w / 2.);
-    let b = (if h > 40. * scale {
-        26. * scale
-    } else {
-        14. * scale
-    })
-    .min(h - r)
-    .min(w / 2. - r)
-    .max(0.);
+    let b = (14. * scale + 12. * scale * ((h / scale - 32.) / 40.).clamp(0., 1.))
+        .min(h - r)
+        .min(w / 2. - r)
+        .max(0.);
     let mut pts = vec![Point { x: 0, y: 0 }];
     curve(&mut pts, (0., 0.), (r, 0.), (r, r));
     pts.push(Point {
@@ -54,6 +59,9 @@ pub fn apply_region(window: &WebviewWindow, w: u32, h: u32, scale: f64) -> Resul
         y: r.round() as i32,
     });
     curve(&mut pts, (w - r, r), (w - r, 0.), (w, 0.));
+    for point in &mut pts {
+        point.x += offset;
+    }
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
     unsafe {
         let region = CreatePolygonRgn(pts.as_ptr(), pts.len() as i32, 1);
@@ -79,10 +87,21 @@ pub fn cursor_near(window: WebviewWindow, expanded: bool) -> Result<bool, String
     let middle = pos.x + size.width as i32 / 2;
     let half = (130. * scale) as i32;
     let near = (p.x - middle).abs() <= half && p.y >= pos.y && p.y <= pos.y + (38. * scale) as i32;
-    let over = expanded
-        && p.x >= pos.x
-        && p.x < pos.x + size.width as i32
-        && p.y >= pos.y
-        && p.y < pos.y + size.height as i32;
+    let over = if expanded {
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+        unsafe {
+            let rgn = CreateRectRgn(0, 0, 0, 0);
+            if rgn.is_null() {
+                false
+            } else {
+                let hit = GetWindowRgn(hwnd.cast(), rgn) > 0
+                    && PtInRegion(rgn, p.x - pos.x, p.y - pos.y) != 0;
+                DeleteObject(rgn);
+                hit
+            }
+        }
+    } else {
+        false
+    };
     Ok(near || over)
 }

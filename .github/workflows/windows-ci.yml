@@ -19,6 +19,8 @@ jobs:
       - run: node --check web/app.js
       - run: node --check web/control.js
       - run: node --test Tests/windows.test.cjs
+      - name: Visual smoke test (Edge)
+        run: node Tests/visual-smoke.cjs
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - run: npm run build
       - name: Install and uninstall smoke test
