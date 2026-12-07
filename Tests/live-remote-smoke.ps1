@@ -1,3 +1,4 @@
+param([switch]$ProviderActions,[switch]$ProviderQuestions)
 $ErrorActionPreference='Stop'
 $root=Join-Path $env:TEMP ('T3Notch-isolated-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
@@ -30,10 +31,15 @@ try {
   if(!$token){$token=$obj.pairingToken}
   if(!$token -or $token -isnot [string]){throw ('Unexpected pairing response fields: '+($obj.PSObject.Properties.Name -join ', '))}
   $env:T3NOTCH_TEST_PAIR_CODE=$token
+  if($ProviderActions){
+    $env:T3NOTCH_TEST_PROVIDER_ROOT=$root
+    $env:T3NOTCH_TEST_PROVIDER_WORKSPACE=$workspace
+  }
+  if($ProviderQuestions){$env:T3NOTCH_TEST_PROVIDER_QUESTIONS='1'}
   cargo test --locked --manifest-path src-tauri/Cargo.toml live_isolated_remote_pairing
   if($LASTEXITCODE -ne 0){throw 'Isolated remote smoke test failed.'}
 }finally{
-  Remove-Item Env:T3NOTCH_TEST_REMOTE_PORT,Env:T3NOTCH_TEST_PAIR_CODE -ErrorAction SilentlyContinue
+  Remove-Item Env:T3NOTCH_TEST_REMOTE_PORT,Env:T3NOTCH_TEST_PAIR_CODE,Env:T3NOTCH_TEST_PROVIDER_ROOT,Env:T3NOTCH_TEST_PROVIDER_WORKSPACE,Env:T3NOTCH_TEST_PROVIDER_QUESTIONS -ErrorAction SilentlyContinue
   if($server -and !$server.HasExited){Start-Process taskkill.exe -ArgumentList @('/PID',$server.Id,'/T','/F') -RedirectStandardOutput (Join-Path $root 'cleanup-out.log') -RedirectStandardError (Join-Path $root 'cleanup-err.log') -Wait -WindowStyle Hidden}
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }

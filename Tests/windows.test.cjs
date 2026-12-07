@@ -41,3 +41,5 @@ test("unauthorized direct route immediately falls back; both offline retain read
 
 test("notch geometry matches upstream virtual notch and three-card limit",()=>{assert.equal(evalJS('notchWidth(0,false)'),436);assert.equal(evalJS('notchWidth(1,true)'),498);assert.equal(evalJS('notchWidth(3,true)'),530);assert.equal(evalJS('notchWidth(15,true)'),530);});
 test("offline cards show stale instead of live status",()=>{assert.equal(evalJS('cardStatus({stale:true,hasPendingApprovals:true})'),"Stale");assert.equal(evalJS('cardStatus({hasPendingApprovals:true})'),"Needs approval");});
+
+test("damped notch spring starts and settles exactly with bounded overshoot",()=>{assert.equal(evalJS('springProgress(0)'),0);assert.equal(evalJS('springProgress(1)'),1);assert.equal(evalJS('(()=>{const v=Array.from({length:101},(_,i)=>springProgress(i/100));return Math.min(...v)>=0&&Math.max(...v)<1.03&&Math.max(...v)>1;})()'),true);});

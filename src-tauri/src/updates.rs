@@ -184,6 +184,7 @@ mod tests {
                     }
                     Err(e) => panic!("test listener: {e}"),
                 };
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(3)))
                     .unwrap();
@@ -221,9 +222,14 @@ mod tests {
             }
             assert_eq!(downloads, 2);
         });
+        let mut context = mock_context(noop_assets());
+        context.config_mut().plugins.0.insert(
+            "updater".into(),
+            json!({"pubkey":key,"dangerousInsecureTransportProtocol":true}),
+        );
         let app = mock_builder()
-            .plugin(tauri_plugin_updater::Builder::new().pubkey(key).build())
-            .build(mock_context(noop_assets()))
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
             .unwrap();
         tauri::async_runtime::block_on(async {
             // HTTP is permitted only in this debug-only isolated test; production

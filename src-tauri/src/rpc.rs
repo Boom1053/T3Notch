@@ -364,6 +364,296 @@ mod tests {
                 .expect("Isolated mutation rejected");
                 assert!(result["sequence"].as_u64().is_some());
             }
+            if let Ok(root) = std::env::var("T3NOTCH_TEST_PROVIDER_ROOT") {
+                use std::os::windows::process::CommandExt;
+                assert!(
+                    root.chars().all(|c| c.is_ascii_alphanumeric()
+                        || matches!(c, ':' | '\\' | '/' | '_' | '-' | '.' | ' '))
+                        && project_id.chars().all(
+                            |c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.')
+                        ),
+                    "Invalid isolated CLI path or project identity"
+                );
+                let title = "T3Notch isolated interrupt test";
+                let cli=format!("t3 thread start --base-dir \"{root}\" --provider codex --model gpt-5.4 --title \"{title}\" \"{project_id}\" \"Do not access files or run commands. Write the numbers one through one hundred as plain words, one per line.\"");
+                let out = std::process::Command::new("cmd.exe")
+                    .args(["/d", "/s", "/c"])
+                    .raw_arg(&cli)
+                    .output()
+                    .expect("Could not invoke T3 CLI");
+                assert!(
+                    out.status.success(),
+                    "Isolated provider thread start failed: exit {:?}",
+                    out.status.code()
+                );
+                let mut selected = None;
+                for _ in 0..25 {
+                    let shell: Value = r
+                        .authorize(
+                            "GET",
+                            &shell_url,
+                            client
+                                .get(shell_url.clone())
+                                .header("x-t3-orchestration-protocol", "2"),
+                        )
+                        .unwrap()
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap()
+                        .json()
+                        .await
+                        .unwrap();
+                    if let Some(t) = shell["threads"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|t| t["title"] == title)
+                    {
+                        if let (Some(id), Some(run)) = (t["id"].as_str(), t["activeRunId"].as_str())
+                        {
+                            selected = Some((id.to_owned(), run.to_owned()));
+                            break;
+                        }
+                        if t["status"] == "failed" {
+                            panic!("Isolated provider could not start");
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                let (id, run) = selected.expect("No live provider run available to interrupt");
+                let mut detail = endpoint.join("api/orchestration/threads/").unwrap();
+                detail.path_segments_mut().unwrap().pop_if_empty().push(&id);
+                let snapshot: Value = r
+                    .authorize(
+                        "GET",
+                        &detail,
+                        client
+                            .get(detail.clone())
+                            .header("x-t3-orchestration-protocol", "2"),
+                    )
+                    .unwrap()
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                let action = command(
+                    &id,
+                    &uuid::Uuid::new_v4().to_string(),
+                    "interrupt",
+                    None,
+                    None,
+                    None,
+                    Some(run.clone()),
+                )
+                .unwrap();
+                validate_command(&action, &snapshot["projection"])
+                    .expect("Live interrupt preflight failed");
+                let data: Value = r
+                    .authorize("POST", &ticket_url, client.post(ticket_url.clone()))
+                    .unwrap()
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                let ticket = data["ticket"].as_str().unwrap();
+                let proof = r
+                    .websocket_proof(&endpoint.join("ws").unwrap(), ticket)
+                    .unwrap();
+                let result = call(
+                    &endpoint,
+                    ticket,
+                    Some(&proof),
+                    "orchestration.dispatchCommand",
+                    action,
+                )
+                .await
+                .expect("Real interrupt rejected");
+                assert!(result["sequence"].as_u64().is_some());
+                let mut interrupted = false;
+                for _ in 0..40 {
+                    let s: Value = r
+                        .authorize(
+                            "GET",
+                            &detail,
+                            client
+                                .get(detail.clone())
+                                .header("x-t3-orchestration-protocol", "2"),
+                        )
+                        .unwrap()
+                        .send()
+                        .await
+                        .unwrap()
+                        .error_for_status()
+                        .unwrap()
+                        .json()
+                        .await
+                        .unwrap();
+                    if s["projection"]["runs"].as_array().unwrap().iter().any(|x| {
+                        x["id"] == run
+                            && matches!(x["status"].as_str(), Some("interrupted" | "cancelled"))
+                    }) {
+                        interrupted = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                assert!(interrupted, "Server did not confirm interrupted run");
+                println!("ISOLATED_LIVE_INTERRUPT_OK");
+            }
+            if std::env::var_os("T3NOTCH_TEST_PROVIDER_QUESTIONS").is_some() {
+                let id = uuid::Uuid::new_v4().to_string();
+                let title = "T3Notch isolated question test";
+                let create = json!({"type":"thread.create","commandId":uuid::Uuid::new_v4().to_string(),"threadId":id,"projectId":project_id,"title":title,"createdBy":"user","creationSource":"web","modelSelection":{"instanceId":"codex","model":"gpt-5.4"},"runtimeMode":"approval-required","interactionMode":"plan","branch":null,"worktreePath":null,"initialMessage":{"messageId":uuid::Uuid::new_v4().to_string(),"text":"For this isolated smoke test, use your request_user_input tool to ask me which color I prefer: Blue or Green. Do not access files, run commands or use any other tools. Wait for the answer, then reply with the chosen color only.","attachments":[]}});
+                let dispatch = |payload: Value| {
+                    let r = &r;
+                    let client = &client;
+                    let ticket_url = &ticket_url;
+                    let endpoint = &endpoint;
+                    async move {
+                        let data: Value = r
+                            .authorize("POST", &ticket_url, client.post(ticket_url.clone()))
+                            .unwrap()
+                            .send()
+                            .await
+                            .unwrap()
+                            .error_for_status()
+                            .unwrap()
+                            .json()
+                            .await
+                            .unwrap();
+                        let ticket = data["ticket"].as_str().unwrap();
+                        let proof = r
+                            .websocket_proof(&endpoint.join("ws").unwrap(), ticket)
+                            .unwrap();
+                        call(
+                            endpoint,
+                            ticket,
+                            Some(&proof),
+                            "orchestration.dispatchCommand",
+                            payload,
+                        )
+                        .await
+                    }
+                };
+                dispatch(create)
+                    .await
+                    .expect("Isolated question thread creation rejected");
+                let mut url = endpoint.join("api/orchestration/threads/").unwrap();
+                url.path_segments_mut().unwrap().pop_if_empty().push(&id);
+                let fetch = || async {
+                    r.authorize(
+                        "GET",
+                        &url,
+                        client
+                            .get(url.clone())
+                            .header("x-t3-orchestration-protocol", "2"),
+                    )
+                    .unwrap()
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap()
+                };
+                let mut answered = None;
+                for _ in 0..60 {
+                    let snapshot = fetch().await;
+                    let p = &snapshot["projection"];
+                    if let Some(req) =
+                        p["runtimeRequests"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|r| {
+                                r["status"] == "pending"
+                                    && r["kind"] == "user_input"
+                                    && r["responseCapability"]["type"] == "live"
+                            })
+                    {
+                        let rid = req["id"].as_str().unwrap();
+                        let item = p["turnItems"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|i| i["requestId"] == rid)
+                            .expect("Missing question item");
+                        let mut answers = serde_json::Map::new();
+                        for q in item["questions"].as_array().expect("Missing question list") {
+                            let qid = q["id"].as_str().unwrap();
+                            let options = q["options"]
+                                .as_array()
+                                .expect("No choices in isolated smoke question");
+                            let choice = options
+                                .first()
+                                .and_then(|o| o["value"].as_str().or_else(|| o["label"].as_str()))
+                                .expect("Missing choice");
+                            answers.insert(
+                                qid.into(),
+                                if q["multiSelect"] == true {
+                                    json!([choice])
+                                } else {
+                                    json!(choice)
+                                },
+                            );
+                        }
+                        let c = command(
+                            &id,
+                            &uuid::Uuid::new_v4().to_string(),
+                            "input",
+                            Some(rid.to_owned()),
+                            None,
+                            Some(Value::Object(answers)),
+                            None,
+                        )
+                        .unwrap();
+                        validate_command(&c, p).expect("Real question preflight failed");
+                        let result = dispatch(c).await.expect("Real question response rejected");
+                        assert!(result["sequence"].as_u64().is_some());
+                        answered = Some(rid.to_owned());
+                        break;
+                    }
+                    if p["runs"].as_array().into_iter().flatten().any(|r| {
+                        matches!(
+                            r["status"].as_str(),
+                            Some("completed" | "failed" | "interrupted" | "cancelled")
+                        )
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                let rid =
+                    answered.expect("Provider did not emit a live question in the isolated run");
+                let mut resolved = false;
+                for _ in 0..20 {
+                    let s = fetch().await;
+                    if s["projection"]["runtimeRequests"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|r| r["id"] == rid && r["status"] != "pending")
+                    {
+                        resolved = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                assert!(resolved, "Server did not confirm question resolution");
+                println!("ISOLATED_LIVE_QUESTION_OK");
+            }
         });
     }
 
